@@ -5,6 +5,7 @@ mod knowledge;
 mod llm;
 mod log;
 mod machine;
+mod queue;
 mod sandbox;
 mod spec;
 mod state;
@@ -23,6 +24,8 @@ const USAGE: &str = "\
 ev — Evengate control plane
 
 Usage:
+  ev queue <spec.md>                        append a spec to tasks/queue.jsonl
+  ev next                                   create and run the first queued task
   ev new <spec.md>                          write tasks/<slug>/spec.md and run it
   ev run <spec.md>                          start or resume a task
   ev replay <task-dir>                      rebuild state.json from events.jsonl
@@ -52,6 +55,8 @@ fn main() {
 
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("queue") => queue_task(args),
+        Some("next") => next_task(args),
         Some("new") => new_task(args),
         Some("run") => run_task(args),
         Some("replay") => replay(args),
@@ -68,6 +73,66 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     }
+}
+
+fn queue_task(args: &[String]) -> Result<(), String> {
+    let spec_path = PathBuf::from(args.get(1).ok_or("usage: ev queue <spec.md>")?);
+    let markdown = fs::read_to_string(&spec_path)
+        .map_err(|e| format!("cannot read {}: {e}", spec_path.display()))?;
+    let spec = spec::parse(&markdown)?;
+    let id = spec::slug(&spec.title);
+    let root = executor::repository_root(Path::new("."))?;
+    enqueue_spec(&root.join("tasks"), &id, &markdown)?;
+    println!("ev: queued `{id}`");
+    Ok(())
+}
+
+/// Append a spec unless its task already has a log or is already pending. The
+/// title slug is the identity, so two different specs cannot share a queue
+/// position and then collide at `ev next`.
+fn enqueue_spec(tasks_dir: &Path, id: &str, markdown: &str) -> Result<(), String> {
+    let task_dir = tasks_dir.join(id);
+    let events = log::read_events(&task_dir)
+        .map_err(|e| format!("cannot read {}: {e}", log::events_path(&task_dir).display()))?;
+    if !events.is_empty() {
+        return Err(format!(
+            "task `{id}` already exists; queue a spec with another title"
+        ));
+    }
+    for entry in queue::read(tasks_dir)? {
+        let queued = spec::parse(&entry.spec)?;
+        if spec::slug(&queued.title) == id {
+            return Err(format!("task `{id}` is already queued"));
+        }
+    }
+    queue::enqueue(tasks_dir, markdown)
+}
+
+fn next_task(_args: &[String]) -> Result<(), String> {
+    let root = executor::repository_root(Path::new("."))?;
+    let tasks = root.join("tasks");
+    let Some((id, task_dir)) = take_next(&tasks)? else {
+        println!("ev: queue is empty");
+        return Ok(());
+    };
+    let spec_path = task_dir.join("spec.md");
+    println!("ev: task `{id}` at {}", spec_path.display());
+    run_spec(&spec_path)
+}
+
+/// Take the first pending spec. The entry is removed only after the task
+/// directory holds its spec, so a failed creation leaves the queue intact and a
+/// crash between the two steps can be retried idempotently.
+fn take_next(tasks_dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
+    let entries = queue::read(tasks_dir)?;
+    let Some(first) = entries.first() else {
+        return Ok(None);
+    };
+    let spec = spec::parse(&first.spec)?;
+    let id = spec::slug(&spec.title);
+    let task_dir = create_task(tasks_dir, &id, &first.spec)?;
+    queue::write(tasks_dir, &entries[1..])?;
+    Ok(Some((id, task_dir)))
 }
 
 fn new_task(args: &[String]) -> Result<(), String> {
@@ -558,6 +623,79 @@ mod tests {
         let error = create_task(&tasks, "demo", SPEC).unwrap_err();
         assert!(error.contains("already exists"));
         assert!(error.contains("ev run"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn spec_markdown(title: &str) -> String {
+        format!("# {title}\n\n## Goal\ng\n\n## Acceptance\n- a\n\n## Constraints\n- c\n")
+    }
+
+    #[test]
+    fn queue_refuses_an_existing_task_and_a_duplicate_title() {
+        let root = temp_root("queue-check");
+        let tasks = root.join("tasks");
+        let markdown = spec_markdown("Demo");
+        enqueue_spec(&tasks, "demo", &markdown).unwrap();
+
+        let error = enqueue_spec(&tasks, "demo", &markdown).unwrap_err();
+        assert!(error.contains("already queued"));
+
+        log::append_event(
+            &tasks.join("taken"),
+            &Event::TaskCreated {
+                spec: Spec::default(),
+                gates: gate::MANDATORY_V0.to_vec(),
+            },
+        )
+        .unwrap();
+        let error = enqueue_spec(&tasks, "taken", &markdown).unwrap_err();
+        assert!(error.contains("already exists"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn next_takes_one_task_and_leaves_the_rest_queued() {
+        let root = temp_root("next");
+        let tasks = root.join("tasks");
+        enqueue_spec(&tasks, "first", &spec_markdown("First")).unwrap();
+        enqueue_spec(&tasks, "second", &spec_markdown("Second")).unwrap();
+
+        let (id, task_dir) = take_next(&tasks).unwrap().unwrap();
+        assert_eq!(id, "first");
+        assert_eq!(
+            fs::read_to_string(task_dir.join("spec.md")).unwrap(),
+            spec_markdown("First")
+        );
+        assert_eq!(queue::read(&tasks).unwrap().len(), 1);
+
+        let (id, task_dir) = take_next(&tasks).unwrap().unwrap();
+        assert_eq!(id, "second");
+        assert!(task_dir.join("spec.md").exists());
+        assert!(queue::read(&tasks).unwrap().is_empty());
+        assert!(take_next(&tasks).unwrap().is_none());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn next_leaves_the_queue_when_the_first_task_cannot_be_created() {
+        let root = temp_root("next-conflict");
+        let tasks = root.join("tasks");
+        enqueue_spec(&tasks, "first", &spec_markdown("First")).unwrap();
+        log::append_event(
+            &tasks.join("first"),
+            &Event::TaskCreated {
+                spec: Spec::default(),
+                gates: gate::MANDATORY_V0.to_vec(),
+            },
+        )
+        .unwrap();
+
+        let error = take_next(&tasks).unwrap_err();
+        assert!(error.contains("already exists"));
+        assert_eq!(queue::read(&tasks).unwrap().len(), 1);
 
         fs::remove_dir_all(&root).unwrap();
     }

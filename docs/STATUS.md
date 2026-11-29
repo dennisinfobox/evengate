@@ -2,20 +2,20 @@
 
 Last updated: 2026-11-29
 
-**Phase:** Month 3+ comfort has started. `ev new <spec.md>` creates `tasks/<title-slug>/spec.md` under the repository root and runs it in one command, so a task no longer needs a hand-made directory. Spec is v0.25.
+**Phase:** Month 3+ comfort — the pending-task queue is in. `ev queue <spec.md>` appends the spec bytes to `tasks/queue.jsonl`; `ev next` creates and runs the first entry, one task per call. Spec is v0.26.
 
 **Done since last handoff:**
-- `ev new` parses the spec, derives the slug from the title, writes the spec's bytes under `tasks/`, prints the path, and delegates to the same `run_spec` path as `ev run`.
-- Task creation is immutable: an existing event log at the slug is an error pointing at `ev run`; a `spec.md` with different bytes is an error asking for another title; identical bytes are idempotent and retryable.
-- `executor::repository_root` is now shared by self-edit base discovery and `ev new`, so the directory lands in the factory repo regardless of the working directory inside it.
-- Tests cover creation, idempotent retry, a different spec, and an existing log. A smoke run created a task from `.tmp/`, refused to advance past a missing self-edit target, and was cleaned up.
-- Checks: 120 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- `src/queue.rs` reads, appends, and atomically rewrites `tasks/queue.jsonl` (`{"spec": "<markdown>"}` per line). A missing file is an empty queue; a malformed line reports its number; an empty queue removes the file.
+- `ev queue` parses the spec and refuses a title that already has a task log or a pending entry, so a queue collision is a local error instead of a later `ev next` failure.
+- `ev next` creates the first entry with the `ev new` rules and removes it only after `tasks/<slug>/spec.md` exists. A failed run leaves the directory and spec in place; a crash between creation and removal is retried idempotently. It never scans task logs or loops.
+- Tests cover ordering, rewrite, empty removal, malformed lines, duplicate titles, existing logs, one-at-a-time draining, and a conflict that leaves the queue intact. A smoke run queued two specs, started them in order, and left the queue file gone.
+- Checks: 126 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
 
 **In flight:** nothing.
 
 **Next:**
-1. Month 3+ comfort: add the task queue. `ev queue <spec.md>` appends a pending spec to `tasks/queue.jsonl`; `ev next` takes the first pending entry, creates the task with `ev new` rules, and runs it. Keep it sequential (ADR-0005); decide the record shape and how completion is marked before coding.
-2. Then template selection by project type (§11).
+1. Template selection by project type. Add an optional `## Template` heading to the spec format (§8) naming a directory under `templates/`; record it in `TaskCreated`, validate it when the task is created, and make the executor prefer it over `EVENGATE_TEMPLATES` when present. Old specs serialize without the field. `ev new` and `ev next` inherit the rule.
+2. Then CLI ergonomics: a way to list pending queue entries and task phases without inspecting files.
 
 **Blockers:** none.
 

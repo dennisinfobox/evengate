@@ -4,13 +4,13 @@ A deterministic, Rust-native software factory that builds and improves itself un
 
 **Evengate** = *event* + *gate*: all state is derived from an append-only event log, and nothing moves without passing a gate.
 
-Status: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort starts with `ev new <spec.md>`. See `docs/STATUS.md`.
+Status: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort has `ev new` and a pending-task queue. See `docs/STATUS.md`.
 
 ## Documentation
 
 | File | Purpose |
 |---|---|
-| [`docs/spec.md`](docs/spec.md) | Authoritative design, v0.25 |
+| [`docs/spec.md`](docs/spec.md) | Authoritative design, v0.26 |
 | [`docs/STATUS.md`](docs/STATUS.md) | Current phase, next step, blockers |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decision log with rationale |
 | [`AGENTS.md`](AGENTS.md) | Rules for agents and contributors |
@@ -20,6 +20,10 @@ Status: month 2 closed — the spec's open questions are settled; self-edit task
 ```sh
 docker build -f sandbox/Dockerfile -t evengate-sandbox:1.100 .   # once: clippy, rustfmt, locked deps
 cargo build --locked
+
+# queue specs and start them one at a time
+cargo run --locked --bin ev -- queue path/to/spec.md
+cargo run --locked --bin ev -- next
 
 # create a task from any spec file and run it; writes tasks/<title-slug>/spec.md
 cargo run --locked --bin ev -- new path/to/spec.md

@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.25
+# Evengate — Technical Specification v0.26
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.25:** `ev queue <spec.md>` and `ev next` add a pending-task queue in `tasks/queue.jsonl`; entries hold the spec bytes, one task starts per `ev next`, and the queue never tracks task state (§6.4, §7.9, ADR-0035).
 
 **Changes from v0.24:** `ev new <spec.md>` writes the spec to `tasks/<title-slug>/spec.md` under the repository root and runs it in one command; an existing event log or a different spec at that path is an error, never an overwrite (§6.4, ADR-0034).
 
@@ -217,6 +219,8 @@ The loop is boring on purpose. All intelligence lives in `next_command` and in t
 
 **Task creation.** `ev new <spec.md>` parses the spec, writes its bytes to `tasks/<title-slug>/spec.md` under the repository root, and then runs it; `ev run <spec.md>` starts or resumes whatever task already owns the spec's directory. A slug that already has an event log, or a `spec.md` at that path with different bytes, is an error rather than an overwrite. The command that created the directory is not recorded: the task is its event log.
 
+**Queue.** `ev queue <spec.md>` validates the spec and appends its bytes to `tasks/queue.jsonl`, refusing a title whose task already has a log or is already queued. `ev next` creates and runs the first entry, removing it only after `tasks/<slug>/spec.md` exists; an empty queue removes the file. One call starts one task, so v0 stays sequential (ADR-0005); the queue holds pending work, not task state.
+
 ---
 
 ## 7. Module Breakdown
@@ -425,6 +429,10 @@ Once every mandatory gate passes, `machine.rs` pauses before `OpenPullRequest` a
 One lesson is decided per invocation, in canonical key order; the task then asks for the next decision or continues to the PR. Dismissal is recorded in that task's log only: because per-task logs are independent (ADR-0005), the next task proposes the lesson again unless it is promoted. Promotion is always a human decision.
 
 This is Evengate's real moat. A vector index can be added later without changing the artifact schema.
+
+### 7.9 `queue.rs` — pending task specs
+
+`tasks/queue.jsonl` holds one `{"spec": "<markdown>"}` object per line. The module reads, appends, and atomically rewrites that file and knows nothing about task state. `ev queue` validates a spec and refuses a title that already has a task log or queue entry; `ev next` creates `tasks/<slug>/spec.md` from the first entry and removes the entry only after the directory exists. An empty queue removes the file. The queue stores no status, timestamps, or completion: once a task exists, its event log is the record.
 
 ---
 
