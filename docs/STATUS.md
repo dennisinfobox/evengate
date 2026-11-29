@@ -2,23 +2,20 @@
 
 Last updated: 2026-11-29
 
-**Phase:** Month 2 — the first behavior-changing self-edit is merged. `target::validate_target` rejects absolute `## Target` paths and paths with a `..` component; `spec::parse` calls it. All five gates passed on the copy, the reviewer approved, the human approved, and the patch is applied to the live tree.
+**Phase:** Month 2 — the single-file reply protocol now has a deterministic boundary. A reply that opens with a code fence is accepted only when the fence closes and nothing follows it; trailing commentary and unclosed fences are protocol errors instead of code appended to the file (ADR-0028).
 
 **Done since last handoff:**
-- `SelfEditBase` and self-edit copies skip each task's `events.jsonl` and `state.json`. A committed 509 KB task log had exceeded the 256 KB path-map/review cap and blocked every later self-edit (ADR-0026).
-- A single-file reply now has line-end whitespace removed and exactly one final newline before it is applied, so an invisible trailing space cannot fail `FormatClean` (ADR-0027). The raw reply stays in `AgentResponded`.
-- Gate failure detail prefers a generic compiler error over a trailing build warning, so a warning line cannot hide the real diagnostic.
-- Self-edit prompts require the model to preserve every unrelated line, function, and test; the single-file path and the manifest path both carry the instruction.
-- Target validation lives in `src/target.rs`, called once from `spec::parse`. The factory task `self-edit-target-validation-4` implemented it after a human-created module seam; `git diff main..ev/validate-target-paths-in-a-module` contains only `src/target.rs`.
-- Three earlier target-validation attempts were abandoned: `qwen2.5-coder:14b` replaced `spec::parse` wholesale and appended prose after the file. The isolated module and the reply normalization made the fourth attempt pass.
-- Checks: 112 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass. `self-edit-target-validation-4` and the four older CLI tasks replay byte-identically.
+- `llm::single_file_body` replaces `strip_fence` on the single-file path. Unfenced text is the file verbatim; a leading fence is unwrapped only at a line that is exactly ` ``` ` with whitespace only after it. An unclosed fence or trailing content returns an error naming the boundary. Only a reply that starts with a fence is scanned, so a fence-shaped line inside unfenced source is untouched.
+- Rejection was chosen over truncation: text after the closing fence may be a second file or a correction, and silently dropping it would apply a stale first block (ADR-0028).
+- Tests cover raw text, a complete fence, a fence with trailing whitespace, an internal fence line, trailing prose, and an unclosed fence.
+- Both committed self-edit logs end at their closing fence; `ev materialize tasks/self-edit-target-validation-4` still reproduces `src/target.rs` byte-for-byte, and the slug log materializes.
+- Checks: 115 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
 
 **In flight:** nothing.
 
 **Next:**
-1. Decide whether a single-file reply needs a deterministic trailing-prose check; `strip_fence` unwraps a fenced reply but not a file followed by commentary.
-2. Decide whether a self-edit may delete a file; the overlay protocol still has no deletion field.
-3. Continue `docs/spec.md` §13. Item 1's provider choice remains configuration; items 2, 3, and 6 are settled by ADR-0003, ADR-0004, and ADR-0005.
+1. Decide whether a self-edit may delete a file; the overlay protocol still has no deletion field.
+2. Continue `docs/spec.md` §13. Item 1's provider choice remains configuration; items 2, 3, and 6 are settled by ADR-0003, ADR-0004, and ADR-0005.
 
 **Blockers:** none.
 

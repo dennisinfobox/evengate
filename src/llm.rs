@@ -135,6 +135,40 @@ pub(crate) fn strip_fence(text: &str) -> &str {
     rest.trim()
 }
 
+/// The body of a single-file reply. Unfenced text is the file verbatim. A
+/// reply that opens with a fence is unwrapped, but the fence must close and
+/// nothing may follow it: text after the closing fence can be commentary, a
+/// second file, or a correction, and silently dropping it would hide what the
+/// model produced. Only a reply that starts with the fence is unwrapped, so a
+/// ```` ``` ```` line inside an unfenced source file stays part of the file.
+pub(crate) fn single_file_body(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    let Some(rest) = text.strip_prefix("```") else {
+        return Ok(text);
+    };
+    // Drop the opening fence line, which may carry a language tag.
+    let body_start = match rest.find('\n') {
+        Some(index) => text.len() - rest.len() + index + 1,
+        None => return Err("single-file reply opens a code fence and never closes it".into()),
+    };
+    let body = &text[body_start..];
+    let mut line_start = body_start;
+    for line in body.split_inclusive('\n') {
+        if line.trim_end() == "```" {
+            let trailing = &text[line_start + line.len()..];
+            if !trailing.trim().is_empty() {
+                return Err(
+                    "single-file reply continues after the closing code fence; return only the file"
+                        .into(),
+                );
+            }
+            return Ok(&text[body_start..line_start]);
+        }
+        line_start += line.len();
+    }
+    Err("single-file reply opens a code fence and never closes it".into())
+}
+
 fn validate_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("manifest contains an empty path".into());
@@ -601,6 +635,33 @@ mod tests {
             FileManifest::parse(plain).unwrap().files["src/main.rs"],
             "fn main() {}\n"
         );
+    }
+
+    #[test]
+    fn single_file_body_unwraps_only_a_complete_fence() {
+        assert_eq!(single_file_body("fn main() {}\n").unwrap(), "fn main() {}");
+        assert_eq!(
+            single_file_body("```rust\nfn main() {}\n```").unwrap(),
+            "fn main() {}\n"
+        );
+        assert_eq!(single_file_body("```\ncode\n```\n  \n").unwrap(), "code\n");
+        // Unfenced source keeps a fence-shaped line; only a leading fence is
+        // treated as a wrapper.
+        assert_eq!(
+            single_file_body("let s = 1;\n```\nlet t = 2;\n").unwrap(),
+            "let s = 1;\n```\nlet t = 2;"
+        );
+    }
+
+    #[test]
+    fn single_file_body_rejects_prose_and_an_unclosed_fence() {
+        let trailing =
+            single_file_body("```rust\nfn main() {}\n```\nThis adds `main`.").unwrap_err();
+        assert!(trailing.contains("after the closing code fence"));
+        let unclosed = single_file_body("```rust\nfn main() {}").unwrap_err();
+        assert!(unclosed.contains("never closes"));
+        let bare = single_file_body("```").unwrap_err();
+        assert!(bare.contains("never closes"));
     }
 
     #[test]

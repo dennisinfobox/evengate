@@ -157,7 +157,7 @@ fn single_file_target(context: &Context, files: &BTreeMap<String, String>) -> Op
 
 fn parse_executor_response(text: &str, raw_target: Option<&str>) -> Result<FileManifest, String> {
     if let Some(path) = raw_target {
-        let content = normalize_single_file(llm::strip_fence(text));
+        let content = normalize_single_file(llm::single_file_body(text)?);
         if content.trim().is_empty() {
             return Err(format!("agent returned an empty `{path}`"));
         }
@@ -1311,6 +1311,17 @@ mod tests {
         );
 
         assert!(parse_executor_response("  \n", Some("src/main.rs")).is_err());
+    }
+
+    #[test]
+    fn single_file_responses_reject_extra_content_after_the_fence() {
+        let error =
+            parse_executor_response("```rust\nfn main() {}\n```\nDone.", Some("src/main.rs"))
+                .unwrap_err();
+        assert!(error.contains("after the closing code fence"));
+        let unclosed =
+            parse_executor_response("```rust\nfn main() {}\n", Some("src/main.rs")).unwrap_err();
+        assert!(unclosed.contains("never closes"));
     }
 
     #[test]

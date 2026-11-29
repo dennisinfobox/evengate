@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.21
+# Evengate — Technical Specification v0.22
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.21:** a single-file reply that opens with a code fence must close it with a line that is exactly ` ``` ` and nothing may follow that line; extra content or an unclosed fence is rejected as a protocol error instead of becoming part of the file (§7.5, ADR-0028).
 
 **Changes from v0.20:** a single-file self-edit reply has line-end whitespace removed and exactly one final newline before it is applied, so invisible trailing spaces cannot fail `FormatClean`; and a failing deterministic gate reports a generic compiler error before a build warning (§7.4, ADR-0027).
 
@@ -313,7 +315,7 @@ pub struct TemplateClient { /* offline: renders templates/ into a manifest */ }
 {"files": {"src/main.rs": "fn main() {}\n"}}
 ```
 
-A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. A fenced block is unwrapped, line-end whitespace is removed, and exactly one final newline is kept. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size), replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible.
+A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. Unfenced text is the file verbatim. A reply that opens with a fenced block is unwrapped only when a line that is exactly ` ``` ` closes it and nothing but whitespace follows; an unclosed fence or trailing content is rejected, because it may be a second file or a correction that must not be dropped silently. Line-end whitespace is removed and exactly one final newline is kept. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size), replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible.
 
 **Review protocol.** The reviewer answers one JSON object with an approval, concrete issues, and 3–5 short lessons:
 
