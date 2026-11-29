@@ -97,8 +97,8 @@ fn failure_detail(output: &RunOutput) -> String {
     let find = |predicate: fn(&str) -> bool| lines().find(|line| predicate(line));
     find(|line| line.starts_with("error["))
         .or_else(|| find(|line| line.contains("panicked at")))
-        .or_else(|| find(|line| line.starts_with("warning:")))
         .or_else(|| find(|line| line.starts_with("error:")))
+        .or_else(|| find(|line| line.starts_with("warning:")))
         .or_else(|| lines().next())
         .unwrap_or("")
         .to_string()
@@ -198,6 +198,18 @@ mod tests {
             panic!("expected fail");
         };
         assert_eq!(reason, "cargo test: thread 'x' panicked at src/main.rs:4:5");
+    }
+
+    #[test]
+    fn failure_detail_prefers_an_error_over_a_leading_warning() {
+        let out = output(
+            101,
+            "warning: Cargo.toml generates a warning\nerror: unknown character escape\n",
+        );
+        let GateResult::Fail { reason } = evaluate(GateId::Compiles, &out) else {
+            panic!("expected fail");
+        };
+        assert_eq!(reason, "cargo check: error: unknown character escape");
     }
 
     #[test]

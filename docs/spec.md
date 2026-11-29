@@ -1,6 +1,10 @@
-# Evengate — Technical Specification v0.19
+# Evengate — Technical Specification v0.21
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.20:** a single-file self-edit reply has line-end whitespace removed and exactly one final newline before it is applied, so invisible trailing spaces cannot fail `FormatClean`; and a failing deterministic gate reports a generic compiler error before a build warning (§7.4, ADR-0027).
+
+**Changes from v0.19:** `SelfEditBase` also excludes each task's generated `events.jsonl` and `state.json`, because a committed task log can exceed the review and path-map file cap and block every later self-edit (§7.4, ADR-0026).
 
 **Changes from v0.18:** a self-edit with exactly one file target returns that file's complete contents as plain text, not a JSON manifest, so a Rust attribute quote cannot truncate the response. Multiple targets or a directory target keep the manifest (§7.4, §7.5, ADR-0025).
 
@@ -282,11 +286,11 @@ Thin. For each `Command`, the executor:
 2. Emits one or more `Event`s.
 3. Returns them for the outer loop to log and reduce.
 
-The executor must never mutate `State` directly. It only returns events. A failing deterministic gate records one reason line: the first compiler error code, test panic, clippy warning, or generic error, in that order; cargo's progress lines are skipped because they are useless to a revision prompt.
+The executor must never mutate `State` directly. It only returns events. A failing deterministic gate records one reason line: the first compiler error code, test panic, generic compiler error, or clippy warning, in that order; cargo's progress lines are skipped because they are useless to a revision prompt. A generic error outranks a build warning so a warning that precedes the real diagnostic cannot hide it.
 
 The same module owns `materialize`: it applies recorded executor manifests and reviewer lessons to disk in log order. It is the impure counterpart to `ev replay`, not part of the `Command` loop, and it never changes the log or the snapshot.
 
-**Self-edit tasks.** A spec whose `## Target` lists a path under `src/` is a self-improvement task (§10.2). When `ev run` creates the task, it reads this repository — excluding `.git`, `target`, `.tmp`, and the generated `tasks/*/project` and `tasks/*/artifacts` trees — and records it as `SelfEditBase` immediately after `TaskCreated`. The base is therefore in the log before any model call, and `project/` is rebuilt from it rather than from the live checkout. The executor prompt carries the target files and a repository path map; the agent returns only the files it changed. A single-file self-edit returns that file as plain text; a directory or multi-file self-edit returns the manifest. The response overlays `project/`, so an unlisted file survives; deletions are not supported in v0. The copy is the separate checkout the deterministic gates judge in the sandbox, so the live working tree is never mutated. The offline `TemplateClient` refuses a self-edit, because rendering `templates/bin` would replace Evengate with an unrelated crate. When the PR opens, `main` is committed from `SelfEditBase` first, so the feature branch is a real diff.
+**Self-edit tasks.** A spec whose `## Target` lists a path under `src/` is a self-improvement task (§10.2). When `ev run` creates the task, it reads this repository — excluding `.git`, `target`, `.tmp`, the generated `tasks/*/project` and `tasks/*/artifacts` trees, and each task's `events.jsonl` and `state.json` — and records it as `SelfEditBase` immediately after `TaskCreated`. The base is therefore in the log before any model call, and `project/` is rebuilt from it rather than from the live checkout. The executor prompt carries the target files and a repository path map; the agent returns only the files it changed. A single-file self-edit returns that file as plain text; a directory or multi-file self-edit returns the manifest. The response overlays `project/`, so an unlisted file survives; deletions are not supported in v0. The copy is the separate checkout the deterministic gates judge in the sandbox, so the live working tree is never mutated. The offline `TemplateClient` refuses a self-edit, because rendering `templates/bin` would replace Evengate with an unrelated crate. When the PR opens, `main` is committed from `SelfEditBase` first, so the feature branch is a real diff.
 
 ### 7.5 `llm/` — the model boundary
 
@@ -309,7 +313,7 @@ pub struct TemplateClient { /* offline: renders templates/ into a manifest */ }
 {"files": {"src/main.rs": "fn main() {}\n"}}
 ```
 
-A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. A fenced block is unwrapped. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size), replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible.
+A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. A fenced block is unwrapped, line-end whitespace is removed, and exactly one final newline is kept. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size), replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible.
 
 **Review protocol.** The reviewer answers one JSON object with an approval, concrete issues, and 3–5 short lessons:
 

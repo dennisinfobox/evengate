@@ -157,7 +157,7 @@ fn single_file_target(context: &Context, files: &BTreeMap<String, String>) -> Op
 
 fn parse_executor_response(text: &str, raw_target: Option<&str>) -> Result<FileManifest, String> {
     if let Some(path) = raw_target {
-        let content = format!("{}\n", llm::strip_fence(text).trim_end());
+        let content = normalize_single_file(llm::strip_fence(text));
         if content.trim().is_empty() {
             return Err(format!("agent returned an empty `{path}`"));
         }
@@ -166,6 +166,19 @@ fn parse_executor_response(text: &str, raw_target: Option<&str>) -> Result<FileM
         return Ok(FileManifest { files });
     }
     FileManifest::parse(text)
+}
+
+/// A single-file reply is written verbatim, except that line-end whitespace is
+/// removed and exactly one final newline is kept. Trailing spaces on a blank
+/// line are a transport artifact that would only fail `cargo fmt --check`.
+fn normalize_single_file(text: &str) -> String {
+    let mut content = text
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    content.push('\n');
+    content
 }
 
 fn target_covers(target: &str, path: &str) -> bool {
@@ -186,8 +199,10 @@ const SELF_EDIT_SKIP_DIRS: [&str; 3] = [".git", "target", ".tmp"];
 
 fn skip_self_edit_entry(name: &str, rel: &Path) -> bool {
     SELF_EDIT_SKIP_DIRS.contains(&name)
-        || (matches!(name, "project" | "artifacts")
-            && rel.starts_with("tasks")
+        || (matches!(
+            name,
+            "project" | "artifacts" | "events.jsonl" | "state.json"
+        ) && rel.starts_with("tasks")
             && rel.components().count() == 2)
 }
 
@@ -565,7 +580,7 @@ fn build_prompt(
     if let Some(target) = raw_target {
         let _ = writeln!(
             prompt,
-            "\n# Output\nReturn the complete contents of `{target}` and nothing else. Do not wrap the file in JSON, Markdown fences, or commentary. End the file with a newline."
+            "\n# Output\nReturn the complete contents of `{target}` and nothing else. Make only the changes the task requires; preserve every unrelated line, function, and test exactly. Do not wrap the file in JSON, Markdown fences, or commentary. End the file with a newline."
         );
     } else {
         prompt.push_str(
@@ -575,7 +590,7 @@ fn build_prompt(
         );
         if self_edit {
             prompt.push_str(
-                "Return only the files you changed. Every unlisted path stays as it is; this task cannot delete files.\n",
+                "Return only the files you changed. Make only the changes the task requires; preserve every unrelated line, function, and test exactly. Every unlisted path stays as it is; this task cannot delete files.\n",
             );
         }
     }
@@ -1138,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn self_edit_base_records_the_repository_without_generated_trees() {
+    fn self_edit_base_records_the_repository_without_generated_task_data() {
         let root = env::temp_dir().join(format!("evengate-self-edit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for dir in [
@@ -1154,7 +1169,9 @@ mod tests {
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"evengate\"\n").unwrap();
         fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(root.join("target/debug/junk"), "junk").unwrap();
+        fs::write(root.join("tasks/keep/spec.md"), "# keep\n").unwrap();
         fs::write(root.join("tasks/keep/events.jsonl"), "{}\n").unwrap();
+        fs::write(root.join("tasks/keep/state.json"), "{}\n").unwrap();
         fs::write(root.join("tasks/keep/artifacts/junk"), "junk").unwrap();
         fs::write(root.join("tasks/keep/project/junk"), "junk").unwrap();
 
@@ -1170,7 +1187,9 @@ mod tests {
         assert!(!base.contains_key("target/debug/junk"));
         assert!(!base.contains_key("tasks/keep/artifacts/junk"));
         assert!(!base.contains_key("tasks/keep/project/junk"));
-        assert!(base.contains_key("tasks/keep/events.jsonl"));
+        assert!(!base.contains_key("tasks/keep/events.jsonl"));
+        assert!(!base.contains_key("tasks/keep/state.json"));
+        assert!(base.contains_key("tasks/keep/spec.md"));
 
         log::append_event(
             &task,
@@ -1251,6 +1270,7 @@ mod tests {
         assert!(prompt.contains("# Files to edit"));
         assert!(prompt.contains("--- src/gate.rs ---\nfn gate() {}"));
         assert!(prompt.contains("Return the complete contents of `src/gate.rs`"));
+        assert!(prompt.contains("preserve every unrelated line, function, and test exactly"));
         assert!(!prompt.contains("\"files\""));
         assert!(!prompt.contains("# Current project"));
         assert!(!prompt.contains("# Reference template"));
@@ -1266,6 +1286,9 @@ mod tests {
         )
         .unwrap();
         assert!(manifest_prompt.contains("Return only the files you changed"));
+        assert!(
+            manifest_prompt.contains("preserve every unrelated line, function, and test exactly")
+        );
         assert!(manifest_prompt.contains("cannot delete files"));
     }
 
@@ -1278,6 +1301,14 @@ mod tests {
             parse_executor_response("```rust\nfn main() { changed }\n```", Some("src/main.rs"))
                 .unwrap();
         assert_eq!(fenced.files["src/main.rs"], "fn main() { changed }\n");
+
+        let spaced =
+            parse_executor_response("fn main() {   \n    let x = 1;  \n}\n", Some("src/main.rs"))
+                .unwrap();
+        assert_eq!(
+            spaced.files["src/main.rs"],
+            "fn main() {\n    let x = 1;\n}\n"
+        );
 
         assert!(parse_executor_response("  \n", Some("src/main.rs")).is_err());
     }
