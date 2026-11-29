@@ -2,20 +2,20 @@
 
 Last updated: 2026-11-29
 
-**Phase:** Month 3+ comfort — the pending-task queue is in. `ev queue <spec.md>` appends the spec bytes to `tasks/queue.jsonl`; `ev next` creates and runs the first entry, one task per call. Spec is v0.26.
+**Phase:** Month 3+ comfort — spec-selected templates are in. An optional `## Template` names a directory under `templates/`; creation checks it exists, `TaskCreated` records the normalized name, and the executor prefers it over `EVENGATE_TEMPLATES`. Spec is v0.27.
 
 **Done since last handoff:**
-- `src/queue.rs` reads, appends, and atomically rewrites `tasks/queue.jsonl` (`{"spec": "<markdown>"}` per line). A missing file is an empty queue; a malformed line reports its number; an empty queue removes the file.
-- `ev queue` parses the spec and refuses a title that already has a task log or a pending entry, so a queue collision is a local error instead of a later `ev next` failure.
-- `ev next` creates the first entry with the `ev new` rules and removes it only after `tasks/<slug>/spec.md` exists. A failed run leaves the directory and spec in place; a crash between creation and removal is retried idempotently. It never scans task logs or loops.
-- Tests cover ordering, rewrite, empty removal, malformed lines, duplicate titles, existing logs, one-at-a-time draining, and a conflict that leaves the queue intact. A smoke run queued two specs, started them in order, and left the queue file gone.
-- Checks: 126 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- `Spec` gains `template: Option<String>` (`serde(default, skip_serializing_if = "Option::is_none")`), parsed from `## Template` as one bullet or bare line. The value is normalized to `/` and rejected if absolute, drive-prefixed, empty, or containing `.`/`..`/empty segments.
+- `executor::validate_template` checks `<repository>/templates/<name>` is a directory before `TaskCreated` is appended, so `ev new`, `ev next`, and `ev run` share one creation rule. `ExecCtx::new` now returns `Result` and resolves the spec's template directory once for both prompt assembly and `TemplateClient`.
+- Specs without the heading serialize without the field and old logs deserialize to `None`.
+- Tests cover parsing, bare-line normalization, every rejected path shape, legacy serialization, named-directory selection over the default, missing-directory validation, and a `run_spec` failure that leaves the log empty.
+- Checks: 132 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
 
 **In flight:** nothing.
 
 **Next:**
-1. Template selection by project type. Add an optional `## Template` heading to the spec format (§8) naming a directory under `templates/`; record it in `TaskCreated`, validate it when the task is created, and make the executor prefer it over `EVENGATE_TEMPLATES` when present. Old specs serialize without the field. `ev new` and `ev next` inherit the rule.
-2. Then CLI ergonomics: a way to list pending queue entries and task phases without inspecting files.
+1. CLI ergonomics: a way to list pending queue entries and task phases without inspecting files.
+2. Then continue the Month 3+ comfort list.
 
 **Blockers:** none.
 

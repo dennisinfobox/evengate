@@ -197,6 +197,7 @@ fn run_spec(spec_path: &Path) -> Result<(), String> {
     let mut events = log::read_events(&task_dir)
         .map_err(|e| format!("cannot read {}: {e}", log::events_path(&task_dir).display()))?;
     if events.is_empty() {
+        executor::validate_template(&task_dir, &spec)?;
         let base = if spec.is_self_edit() {
             Some(executor::self_edit_base(&task_dir, &spec)?)
         } else {
@@ -220,7 +221,7 @@ fn run_spec(spec_path: &Path) -> Result<(), String> {
 }
 
 fn resume(task_dir: &Path, mut state: State) -> Result<(), String> {
-    let ctx = ExecCtx::new(task_dir, &state.spec);
+    let ctx = ExecCtx::new(task_dir, &state.spec)?;
     while let Some(command) = machine::next_command(&state) {
         if command.is_awaiting() {
             match &command {
@@ -651,6 +652,29 @@ mod tests {
         .unwrap();
         let error = enqueue_spec(&tasks, "taken", &markdown).unwrap_err();
         assert!(error.contains("already exists"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn run_spec_rejects_a_missing_template_before_creating_the_task() {
+        let root = temp_root("template");
+        for dir in [".git", "src", "tasks/templated"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"evengate\"\n").unwrap();
+        let spec_path = root.join("tasks/templated/spec.md");
+        fs::write(
+            &spec_path,
+            "# Templated\n\n## Goal\ng\n\n## Acceptance\n- a\n\n## Constraints\n- c\n\n## Template\n- missing\n",
+        )
+        .unwrap();
+
+        let error = run_spec(&spec_path).unwrap_err();
+        assert!(error.contains("template `missing` not found"), "{error}");
+        assert!(log::read_events(&root.join("tasks/templated"))
+            .unwrap()
+            .is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }

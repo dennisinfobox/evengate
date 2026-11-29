@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.26
+# Evengate — Technical Specification v0.27
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.26:** a spec may name an optional `## Template` directory under `templates/`; it is recorded in `TaskCreated`, checked for existence at task creation, and preferred over `EVENGATE_TEMPLATES` when the executor renders the starting project (§7.4, §7.5, §8, ADR-0036).
 
 **Changes from v0.25:** `ev queue <spec.md>` and `ev next` add a pending-task queue in `tasks/queue.jsonl`; entries hold the spec bytes, one task starts per `ev next`, and the queue never tracks task state (§6.4, §7.9, ADR-0035).
 
@@ -329,7 +331,7 @@ pub struct TemplateClient { /* offline: renders templates/ into a manifest */ }
 
 `deleted` is optional and exists only for a self-edit; a generated project returns every file it needs and cannot delete.
 
-A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. Unfenced text is the file verbatim. A reply that opens with a fenced block is unwrapped only when a line that is exactly ` ``` ` closes it and nothing but whitespace follows; an unclosed fence or trailing content is rejected, because it may be a second file or a correction that must not be dropped silently. Line-end whitespace is removed and exactly one final newline is kept. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size, no path both written and deleted), removes the `deleted` files, replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible.
+A self-edit with exactly one file target skips JSON: the request switches to `RequestFormat::SingleFile`, whose system prompt demands the file and nothing else, and the model returns that file's complete contents as plain text. Unfenced text is the file verbatim. A reply that opens with a fenced block is unwrapped only when a line that is exactly ` ``` ` closes it and nothing but whitespace follows; an unclosed fence or trailing content is rejected, because it may be a second file or a correction that must not be dropped silently. Line-end whitespace is removed and exactly one final newline is kept. The format is part of the prompt hash, and a single-file request omits the JSON `response_format` constraint. A directory target or several targets uses the manifest. The executor validates every path (relative, `/` separators, no `.`/`..`, bounded count and size, no path both written and deleted), removes the `deleted` files, replaces `project/` for a generated project, overlays it for a self-edit, and only then runs the gates. Prompt assembly is deterministic: the full spec and the reference template are rendered in declaration/sorted order, so the recorded prompt hash is reproducible. A spec's `## Template` selects `<repository>/templates/<name>`; when present it replaces the `EVENGATE_TEMPLATES` directory for both the prompt and `TemplateClient`.
 
 **Review protocol.** The reviewer answers one JSON object with an approval, concrete issues, and 3–5 short lessons:
 
@@ -341,7 +343,7 @@ The executor writes the lessons to `lessons/<task-id>.md`; the raw response rema
 
 **LiveClient** speaks the OpenAI-compatible chat-completions wire format. URL, key, per-role model, timeout, and optional token cap come from the environment — `EVENGATE_LLM_URL`, `EVENGATE_LLM_API_KEY`, `EVENGATE_MODEL_PLANNER|EXECUTOR|REVIEWER` (fallback `EVENGATE_MODEL`), `EVENGATE_LLM_TIMEOUT_SECS`, `EVENGATE_LLM_MAX_TOKENS`. Every request sets `response_format: {"type":"json_object"}` because both roles must answer with one JSON object; a provider that ignores the field behaves as before. The wire format is fixed; the vendor is not.
 
-**Client selection.** `EVENGATE_LLM=template|live|recorded`. Unset means `live` when `EVENGATE_LLM_URL` is set, otherwise `template`. `TemplateClient` is the deterministic offline agent: it renders `templates/bin` the same way the seed kernel did, so the hello scenario stays reproducible without credentials.
+**Client selection.** `EVENGATE_LLM=template|live|recorded`. Unset means `live` when `EVENGATE_LLM_URL` is set, otherwise `template`. `TemplateClient` is the deterministic offline agent: it renders `templates/bin` the same way the seed kernel did, so the hello scenario stays reproducible without credentials. When a spec names `## Template`, that directory is rendered instead of the `EVENGATE_TEMPLATES` default.
 
 **RecordedClient** reconstructs `AgentInvoked` → `AgentResponded` pairs from the log in order and refuses a request whose role or prompt hash differs. A changed input therefore fails loudly instead of consuming an answer to a different question. Live responses are stored verbatim in `AgentResponded`, so the event log is sufficient to reconstruct what the model returned. `ev replay` itself remains a pure fold and never calls the network.
 
@@ -460,6 +462,9 @@ One paragraph. What the user wants, in outcome terms.
 - Repository-relative file or directory this task edits; omit for a generated project.
 - A path under `src/` marks the task as a self-edit.
 
+## Template
+- Optional directory under `templates/`, named without that prefix; must stay relative and must exist when the task is created.
+
 ## Context
 Links to relevant files, ADRs, prior tasks.
 
@@ -468,6 +473,8 @@ Anything the agent should ask about before starting.
 ```
 
 If `Goal`, `Acceptance`, or `Constraints` is missing, the spec is rejected at `TaskCreated` and never reaches the LLM. This is cheaper than letting a confused agent burn tokens.
+
+`## Template` is optional and names exactly one `/`-separated directory under the repository's `templates/` (`bin`, `lib`, or a nested path such as `rust/bin`); absolute paths, `.`, `..`, empty segments, and drive prefixes are rejected. The normalized name is stored with the rest of the spec in `TaskCreated`, so a later template edit or removal never reinterprets a past task, and a spec without it serializes without the field. When the task is created, the directory must exist under the repository root; otherwise the run stops before `TaskCreated` is appended. The executor prefers that directory over `EVENGATE_TEMPLATES`; `ev new`, `ev next`, and `ev run` all create through the same path.
 
 ---
 

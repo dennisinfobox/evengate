@@ -49,17 +49,15 @@ pub struct ExecCtx {
 }
 
 impl ExecCtx {
-    pub fn new(task_dir: &Path, spec: &Spec) -> Self {
-        let templates_dir = env::var("EVENGATE_TEMPLATES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("templates/bin"));
+    pub fn new(task_dir: &Path, spec: &Spec) -> Result<Self, String> {
+        let templates_dir = template_dir(task_dir, spec)?;
         let lessons_dir = lessons_root();
         let rules_dir = rules_root();
         let task_id = task_dir
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| spec::slug(&spec.title));
-        ExecCtx {
+        Ok(ExecCtx {
             task_dir: task_dir.to_path_buf(),
             project_name: spec::slug(&spec.title),
             title: spec.title.clone(),
@@ -69,7 +67,7 @@ impl ExecCtx {
             task_id,
             self_edit: spec.is_self_edit(),
             context: Context::from_spec(spec),
-        }
+        })
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -92,6 +90,30 @@ impl ExecCtx {
         apply_manifest(&FileManifest::from_files(files), &project, false)?;
         Ok(())
     }
+}
+
+/// Template directory for a task: the spec's `## Template` names a directory
+/// under the repository's `templates/` and wins over `EVENGATE_TEMPLATES`.
+fn template_dir(task_dir: &Path, spec: &Spec) -> Result<PathBuf, String> {
+    match &spec.template {
+        Some(name) => Ok(repository_root(task_dir)?.join("templates").join(name)),
+        None => Ok(env::var("EVENGATE_TEMPLATES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("templates/bin"))),
+    }
+}
+
+/// Check a selected template before `TaskCreated` is appended, so a missing
+/// directory is a creation error rather than a later executor failure.
+pub fn validate_template(task_dir: &Path, spec: &Spec) -> Result<(), String> {
+    let Some(name) = &spec.template else {
+        return Ok(());
+    };
+    let dir = template_dir(task_dir, spec)?;
+    if !dir.is_dir() {
+        return Err(format!("template `{name}` not found at {}", dir.display()));
+    }
+    Ok(())
 }
 
 /// Read the repository a self-edit starts from, excluding VCS metadata, build
@@ -342,7 +364,7 @@ pub fn materialize(task_dir: &Path, lessons_dir: &Path) -> Result<MaterializeRep
     if !state.task_created {
         return Err("the event log has no TaskCreated event".into());
     }
-    let ctx = ExecCtx::new(task_dir, &state.spec);
+    let ctx = ExecCtx::new(task_dir, &state.spec)?;
 
     let mut report = MaterializeReport {
         responses: 0,
@@ -1170,6 +1192,62 @@ mod tests {
     }
 
     #[test]
+    fn spec_template_selects_the_named_directory_under_templates() {
+        let root = env::temp_dir().join(format!("evengate-template-select-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [".git", "src", "templates/named", "tasks/select"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"evengate\"\n").unwrap();
+        fs::write(
+            root.join("templates/named/Cargo.toml"),
+            "name = \"{{crate_name}}\"\n",
+        )
+        .unwrap();
+
+        let task = root.join("tasks/select");
+        let spec = Spec {
+            title: "Use Template".into(),
+            template: Some("named".into()),
+            ..Spec::default()
+        };
+        let ctx = ExecCtx::new(&task, &spec).unwrap();
+        assert_eq!(ctx.templates_dir, root.join("templates/named"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn validate_template_requires_the_selected_directory() {
+        let root = env::temp_dir().join(format!("evengate-template-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [".git", "src", "tasks/check"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"evengate\"\n").unwrap();
+
+        let task = root.join("tasks/check");
+        let missing = Spec {
+            title: "Missing".into(),
+            template: Some("missing".into()),
+            ..Spec::default()
+        };
+        let error = validate_template(&task, &missing).unwrap_err();
+        assert!(error.contains("template `missing` not found"), "{error}");
+
+        fs::create_dir_all(root.join("templates/missing")).unwrap();
+        validate_template(&task, &missing).unwrap();
+
+        let default = Spec {
+            title: "Default".into(),
+            ..Spec::default()
+        };
+        validate_template(&task, &default).unwrap();
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn self_edit_base_records_the_repository_without_generated_task_data() {
         let root = env::temp_dir().join(format!("evengate-self-edit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1218,7 +1296,7 @@ mod tests {
         .unwrap();
         log::append_event(&task, &Event::SelfEditBase { files: base }).unwrap();
 
-        let ctx = ExecCtx::new(&task, &spec);
+        let ctx = ExecCtx::new(&task, &spec).unwrap();
         ctx.seed_self_edit().unwrap();
         let project = task.join("project");
         assert_eq!(
@@ -2019,7 +2097,7 @@ mod tests {
         fs::write(project.join("src/main.rs"), "fn main() { changed }\n").unwrap();
         fs::write(project.join("src/keep.rs"), "fn keep() {}\n").unwrap();
 
-        let ctx = ExecCtx::new(&task, &spec);
+        let ctx = ExecCtx::new(&task, &spec).unwrap();
         let events = open_pull_request("ev/test", &ctx).unwrap();
         assert!(matches!(events.last(), Some(Event::PrOpened { .. })));
 

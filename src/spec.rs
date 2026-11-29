@@ -15,6 +15,11 @@ pub struct Spec {
     /// the task a self-improvement task (docs/spec.md §10.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target: Vec<String>,
+    /// Optional directory under the repository's `templates/`, named without
+    /// that prefix. Recorded with the spec so a later template change cannot
+    /// reinterpret a past task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     pub context: Vec<String>,
     pub open_questions: Vec<String>,
 }
@@ -57,6 +62,7 @@ enum Section {
     Constraints,
     NonGoals,
     Target,
+    Template,
     Context,
     OpenQuestions,
     Other,
@@ -66,6 +72,8 @@ pub fn parse(markdown: &str) -> Result<Spec, SpecError> {
     let mut spec = Spec::default();
     let mut section = Section::None;
     let mut goal_lines: Vec<String> = Vec::new();
+    let mut template_lines: Vec<String> = Vec::new();
+    let mut saw_template = false;
 
     for raw in markdown.lines() {
         let line = raw.trim_end();
@@ -76,6 +84,10 @@ pub fn parse(markdown: &str) -> Result<Spec, SpecError> {
                 "constraints" => Section::Constraints,
                 "non-goals" | "non goals" => Section::NonGoals,
                 "target" => Section::Target,
+                "template" => {
+                    saw_template = true;
+                    Section::Template
+                }
                 "context" => Section::Context,
                 "open questions" => Section::OpenQuestions,
                 _ => Section::Other,
@@ -94,6 +106,12 @@ pub fn parse(markdown: &str) -> Result<Spec, SpecError> {
             Section::Constraints => push_bullet(&mut spec.constraints, line),
             Section::NonGoals => push_bullet(&mut spec.non_goals, line),
             Section::Target => push_bullet(&mut spec.target, line),
+            Section::Template => {
+                let value = bullet(line).unwrap_or_else(|| line.trim().to_string());
+                if !value.is_empty() {
+                    template_lines.push(value);
+                }
+            }
             Section::Context => push_bullet(&mut spec.context, line),
             Section::OpenQuestions => push_bullet(&mut spec.open_questions, line),
             Section::None | Section::Other => {}
@@ -131,7 +149,35 @@ pub fn parse(markdown: &str) -> Result<Spec, SpecError> {
         crate::target::validate_target(target).map_err(SpecError)?;
     }
 
+    if saw_template {
+        if template_lines.len() != 1 {
+            return Err(SpecError(
+                "`## Template` must name exactly one directory".into(),
+            ));
+        }
+        spec.template = Some(validate_template(&template_lines[0])?);
+    }
+
     Ok(spec)
+}
+
+/// Normalize a `## Template` value to a `/`-separated path under the
+/// repository's `templates/`. It may name a nested directory, but never an
+/// absolute path or one that escapes through `.` or `..`.
+fn validate_template(name: &str) -> Result<String, SpecError> {
+    let normalized = name.trim().replace('\\', "/");
+    let invalid = normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.contains(':')
+        || normalized
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    if invalid {
+        return Err(SpecError(format!(
+            "invalid template directory `{name}`; use a relative path under templates/"
+        )));
+    }
+    Ok(normalized)
 }
 
 fn push_bullet(target: &mut Vec<String>, line: &str) {
@@ -263,6 +309,62 @@ Change a gate.
         assert!(!targets_self("docs/spec.md"));
         assert!(!targets_self("srcs/gate.rs"));
         assert!(!targets_self(""));
+    }
+
+    #[test]
+    fn parses_an_optional_template_directory() {
+        let text = "\
+# Template Task
+
+## Goal
+Use a template.
+
+## Acceptance
+- [ ] it works
+
+## Constraints
+- none
+
+## Template
+- lib
+";
+        let spec = parse(text).unwrap();
+        assert_eq!(spec.template.as_deref(), Some("lib"));
+        assert!(serde_json::to_string(&spec)
+            .unwrap()
+            .contains("\"template\":\"lib\""));
+
+        let legacy = parse(VALID).unwrap();
+        assert_eq!(legacy.template, None);
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("template"));
+
+        let old_log = r#"{"title":"t","goal":"g","acceptance":["a"],"constraints":["c"],"non_goals":[],"context":[],"open_questions":[]}"#;
+        let spec: Spec = serde_json::from_str(old_log).unwrap();
+        assert_eq!(spec.template, None);
+    }
+
+    #[test]
+    fn template_accepts_a_bare_line_and_normalizes_separators() {
+        let text = "# t\n\n## Goal\ng\n\n## Acceptance\n- a\n\n## Constraints\n- c\n\n## Template\nrust\\bin\n";
+        let spec = parse(text).unwrap();
+        assert_eq!(spec.template.as_deref(), Some("rust/bin"));
+    }
+
+    #[test]
+    fn template_requires_exactly_one_safe_relative_directory() {
+        let body = "# t\n\n## Goal\ng\n\n## Acceptance\n- a\n\n## Constraints\n- c\n\n";
+        for section in [
+            "## Template\n",
+            "## Template\n- a\n- b\n",
+            "## Template\n- /abs\n",
+            "## Template\n- ../escape\n",
+            "## Template\n- a/../b\n",
+            "## Template\n- a/./b\n",
+            "## Template\n- C:/abs\n",
+            "## Template\n- a//b\n",
+        ] {
+            assert!(parse(&format!("{body}{section}")).is_err(), "{section:?}");
+        }
     }
 
     #[test]
