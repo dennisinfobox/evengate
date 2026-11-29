@@ -26,6 +26,7 @@ ev — Evengate control plane
 Usage:
   ev queue <spec.md>                        append a spec to tasks/queue.jsonl
   ev next                                   create and run the first queued task
+  ev list                                   list queued specs and task phases
   ev new <spec.md>                          write tasks/<slug>/spec.md and run it
   ev run <spec.md>                          start or resume a task
   ev replay <task-dir>                      rebuild state.json from events.jsonl
@@ -57,6 +58,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("queue") => queue_task(args),
         Some("next") => next_task(args),
+        Some("list") => list(args),
         Some("new") => new_task(args),
         Some("run") => run_task(args),
         Some("replay") => replay(args),
@@ -133,6 +135,90 @@ fn take_next(tasks_dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
     let task_dir = create_task(tasks_dir, &id, &first.spec)?;
     queue::write(tasks_dir, &entries[1..])?;
     Ok(Some((id, task_dir)))
+}
+
+/// A read-only view: queued titles in order and each task directory's folded
+/// phase. `unstarted` marks a directory that holds a spec but no events.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Listing {
+    queued: Vec<(String, Option<String>)>,
+    tasks: Vec<(String, String)>,
+}
+
+fn list(args: &[String]) -> Result<(), String> {
+    if args.len() > 1 {
+        return Err("usage: ev list".into());
+    }
+    let root = executor::repository_root(Path::new("."))?;
+    let listing = collect_listing(&root.join("tasks"))?;
+    if listing.queued.is_empty() {
+        println!("ev: queue is empty");
+    } else {
+        println!("ev: queue ({} pending)", listing.queued.len());
+        for (index, (title, template)) in listing.queued.iter().enumerate() {
+            match template {
+                Some(template) => {
+                    println!("ev:   {}. {title} [template: {template}]", index + 1)
+                }
+                None => println!("ev:   {}. {title}", index + 1),
+            }
+        }
+    }
+    if listing.tasks.is_empty() {
+        println!("ev: no tasks");
+    } else {
+        println!("ev: tasks ({})", listing.tasks.len());
+        let width = listing
+            .tasks
+            .iter()
+            .map(|(id, _)| id.len())
+            .max()
+            .unwrap_or_default();
+        for (id, phase) in &listing.tasks {
+            println!("ev:   {id:<width$}  {phase}");
+        }
+    }
+    Ok(())
+}
+
+fn collect_listing(tasks_dir: &Path) -> Result<Listing, String> {
+    let mut queued = Vec::new();
+    for entry in queue::read(tasks_dir)? {
+        let spec = spec::parse(&entry.spec)?;
+        queued.push((spec.title, spec.template));
+    }
+
+    let entries = match fs::read_dir(tasks_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Listing {
+                queued,
+                tasks: Vec::new(),
+            })
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", tasks_dir.display())),
+    };
+    let mut tasks = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", tasks_dir.display()))?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let events = log::read_events(&path)
+            .map_err(|e| format!("cannot read {}: {e}", log::events_path(&path).display()))?;
+        let phase = if events.is_empty() {
+            if !path.join("spec.md").is_file() {
+                continue;
+            }
+            "unstarted".to_string()
+        } else {
+            phase_name(fold(&events).phase)
+        };
+        tasks.push((entry.file_name().to_string_lossy().into_owned(), phase));
+    }
+    tasks.sort();
+    Ok(Listing { queued, tasks })
 }
 
 fn new_task(args: &[String]) -> Result<(), String> {
@@ -652,6 +738,50 @@ mod tests {
         .unwrap();
         let error = enqueue_spec(&tasks, "taken", &markdown).unwrap_err();
         assert!(error.contains("already exists"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn listing_reports_queued_specs_and_folded_task_phases() {
+        let root = temp_root("list");
+        let tasks = root.join("tasks");
+        enqueue_spec(&tasks, "first", &spec_markdown("First")).unwrap();
+        enqueue_spec(&tasks, "second", &spec_markdown("Second")).unwrap();
+
+        let created = spec::parse(&spec_markdown("Abandoned")).unwrap();
+        log::append_event(
+            &tasks.join("abandoned"),
+            &Event::TaskCreated {
+                spec: created,
+                gates: gate::MANDATORY_V0.to_vec(),
+            },
+        )
+        .unwrap();
+        log::append_event(
+            &tasks.join("abandoned"),
+            &Event::HumanAbandoned {
+                reviewer: "owner".into(),
+                reason: "stop".into(),
+            },
+        )
+        .unwrap();
+
+        fs::create_dir_all(tasks.join("unstarted")).unwrap();
+        fs::write(tasks.join("unstarted/spec.md"), spec_markdown("Unstarted")).unwrap();
+
+        let listing = collect_listing(&tasks).unwrap();
+        assert_eq!(
+            listing.queued,
+            vec![("First".to_string(), None), ("Second".to_string(), None)]
+        );
+        assert_eq!(
+            listing.tasks,
+            vec![
+                ("abandoned".to_string(), "abandoned".to_string()),
+                ("unstarted".to_string(), "unstarted".to_string())
+            ]
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

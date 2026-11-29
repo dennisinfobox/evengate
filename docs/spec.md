@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.27
+# Evengate — Technical Specification v0.28
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.27:** `ev list` prints the pending queue titles in order and every task directory's phase, folded from its event log, plus `unstarted` for a spec with no events (§6.4, ADR-0037).
 
 **Changes from v0.26:** a spec may name an optional `## Template` directory under `templates/`; it is recorded in `TaskCreated`, checked for existence at task creation, and preferred over `EVENGATE_TEMPLATES` when the executor renders the starting project (§7.4, §7.5, §8, ADR-0036).
 
@@ -222,6 +224,8 @@ The loop is boring on purpose. All intelligence lives in `next_command` and in t
 **Task creation.** `ev new <spec.md>` parses the spec, writes its bytes to `tasks/<title-slug>/spec.md` under the repository root, and then runs it; `ev run <spec.md>` starts or resumes whatever task already owns the spec's directory. A slug that already has an event log, or a `spec.md` at that path with different bytes, is an error rather than an overwrite. The command that created the directory is not recorded: the task is its event log.
 
 **Queue.** `ev queue <spec.md>` validates the spec and appends its bytes to `tasks/queue.jsonl`, refusing a title whose task already has a log or is already queued. `ev next` creates and runs the first entry, removing it only after `tasks/<slug>/spec.md` exists; an empty queue removes the file. One call starts one task, so v0 stays sequential (ADR-0005); the queue holds pending work, not task state.
+
+**Listing.** `ev list` is read-only. It prints the queued spec titles in order (with the selected template, when present) and every directory under `tasks/` that holds a spec or a log, each with the phase folded from its event log. A directory with a `spec.md` but no events is `unstarted`; a directory with neither a spec nor a log, and non-directory entries such as `queue.jsonl`, are ignored. It writes no snapshot and calls no model or gate.
 
 ---
 
