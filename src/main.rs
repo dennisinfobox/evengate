@@ -23,6 +23,7 @@ const USAGE: &str = "\
 ev — Evengate control plane
 
 Usage:
+  ev new <spec.md>                          write tasks/<slug>/spec.md and run it
   ev run <spec.md>                          start or resume a task
   ev replay <task-dir>                      rebuild state.json from events.jsonl
   ev materialize <task-dir>                 rebuild project/ and lessons from events.jsonl
@@ -51,6 +52,7 @@ fn main() {
 
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("new") => new_task(args),
         Some("run") => run_task(args),
         Some("replay") => replay(args),
         Some("materialize") => materialize(args),
@@ -68,9 +70,58 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn new_task(args: &[String]) -> Result<(), String> {
+    let spec_path = PathBuf::from(args.get(1).ok_or("usage: ev new <spec.md>")?);
+    let markdown = fs::read_to_string(&spec_path)
+        .map_err(|e| format!("cannot read {}: {e}", spec_path.display()))?;
+    let spec = spec::parse(&markdown)?;
+    let id = spec::slug(&spec.title);
+    let root = executor::repository_root(Path::new("."))?;
+    let task_dir = create_task(&root.join("tasks"), &id, &markdown)?;
+    println!("ev: task `{id}` at {}", task_dir.join("spec.md").display());
+    run_spec(&task_dir.join("spec.md"))
+}
+
+/// Write `spec.md` into `tasks/<id>/`. A task directory is immutable once an
+/// event log exists, so a slug collision or a different existing spec is an
+/// error rather than an overwrite.
+fn create_task(tasks_dir: &Path, id: &str, markdown: &str) -> Result<PathBuf, String> {
+    let task_dir = tasks_dir.join(id);
+    let destination = task_dir.join("spec.md");
+    let events = log::read_events(&task_dir)
+        .map_err(|e| format!("cannot read {}: {e}", log::events_path(&task_dir).display()))?;
+    if !events.is_empty() {
+        return Err(format!(
+            "task `{id}` already exists at {}; use `ev run {}` to resume it or choose another title",
+            task_dir.display(),
+            destination.display()
+        ));
+    }
+    if destination.exists() {
+        let existing = fs::read_to_string(&destination)
+            .map_err(|e| format!("cannot read {}: {e}", destination.display()))?;
+        if existing != markdown {
+            return Err(format!(
+                "{} already holds a different spec; choose another title",
+                destination.display()
+            ));
+        }
+        return Ok(task_dir);
+    }
+    fs::create_dir_all(&task_dir)
+        .map_err(|e| format!("cannot create {}: {e}", task_dir.display()))?;
+    fs::write(&destination, markdown)
+        .map_err(|e| format!("cannot write {}: {e}", destination.display()))?;
+    Ok(task_dir)
+}
+
 fn run_task(args: &[String]) -> Result<(), String> {
     let spec_path = PathBuf::from(args.get(1).ok_or("usage: ev run <spec.md>")?);
-    let markdown = fs::read_to_string(&spec_path)
+    run_spec(&spec_path)
+}
+
+fn run_spec(spec_path: &Path) -> Result<(), String> {
+    let markdown = fs::read_to_string(spec_path)
         .map_err(|e| format!("cannot read {}: {e}", spec_path.display()))?;
     let spec = spec::parse(&markdown)?;
     let task_dir = spec_path
@@ -457,5 +508,57 @@ fn command_kind(command: &Command) -> &'static str {
         Command::OpenPullRequest { .. } => "open-pull-request",
         Command::AwaitHuman => "await-human",
         Command::Finalize { .. } => "finalize",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::Spec;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = env::temp_dir().join(format!("evengate-new-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
+    }
+
+    const SPEC: &str = "# Demo\n\n## Goal\nDo the thing.\n\n## Acceptance\n- it works\n";
+
+    #[test]
+    fn create_task_writes_the_spec_under_the_title_slug() {
+        let root = temp_root("write");
+        let tasks = root.join("tasks");
+        let task = create_task(&tasks, "demo", SPEC).unwrap();
+        assert_eq!(task, tasks.join("demo"));
+        assert_eq!(fs::read_to_string(task.join("spec.md")).unwrap(), SPEC);
+
+        // Re-running with the same spec is idempotent.
+        assert_eq!(create_task(&tasks, "demo", SPEC).unwrap(), task);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn create_task_refuses_a_different_spec_or_an_existing_log() {
+        let root = temp_root("conflict");
+        let tasks = root.join("tasks");
+        create_task(&tasks, "demo", SPEC).unwrap();
+
+        let error = create_task(&tasks, "demo", "# Other\n").unwrap_err();
+        assert!(error.contains("different spec"));
+
+        log::append_event(
+            &tasks.join("demo"),
+            &Event::TaskCreated {
+                spec: Spec::default(),
+                gates: gate::MANDATORY_V0.to_vec(),
+            },
+        )
+        .unwrap();
+        let error = create_task(&tasks, "demo", SPEC).unwrap_err();
+        assert!(error.contains("already exists"));
+        assert!(error.contains("ev run"));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

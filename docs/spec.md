@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.24
+# Evengate — Technical Specification v0.25
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.24:** `ev new <spec.md>` writes the spec to `tasks/<title-slug>/spec.md` under the repository root and runs it in one command; an existing event log or a different spec at that path is an error, never an overwrite (§6.4, ADR-0034).
 
 **Changes from v0.23:** §13 is fully settled, with each answer recorded in place: Docker (13.2, ADR-0003), a local bare remote (13.3, ADR-0004), local Ollama with a model per role (13.1, ADR-0030), one repository per produced project (13.4, ADR-0031), terminal `git diff` review through v1 (13.5, ADR-0032), and a private repository until Month 6 (13.7, ADR-0033).
 
@@ -212,6 +214,8 @@ loop {
 ```
 
 The loop is boring on purpose. All intelligence lives in `next_command` and in the gates.
+
+**Task creation.** `ev new <spec.md>` parses the spec, writes its bytes to `tasks/<title-slug>/spec.md` under the repository root, and then runs it; `ev run <spec.md>` starts or resumes whatever task already owns the spec's directory. A slug that already has an event log, or a `spec.md` at that path with different bytes, is an error rather than an overwrite. The command that created the directory is not recorded: the task is its event log.
 
 ---
 

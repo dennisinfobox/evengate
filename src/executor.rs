@@ -98,7 +98,7 @@ impl ExecCtx {
 /// output, and generated task artifacts. The task directory must live inside
 /// the repository, so the caller's working directory never matters.
 pub fn self_edit_base(task_dir: &Path, spec: &Spec) -> Result<BTreeMap<String, String>, String> {
-    let repo = repo_root(task_dir)?;
+    let repo = repository_root(task_dir)?;
     let files = read_repository_files(&repo)?;
     for target in &spec.target {
         if !target_matches(&files, target) {
@@ -119,8 +119,10 @@ fn read_self_edit_base(task_dir: &Path) -> Result<Option<BTreeMap<String, String
     }))
 }
 
-fn repo_root(task_dir: &Path) -> Result<PathBuf, String> {
-    for dir in task_dir.ancestors() {
+/// Nearest ancestor of `start` that is the Evengate repository. A self-edit
+/// task directory and the `ev new` working directory both live inside it.
+pub(crate) fn repository_root(start: &Path) -> Result<PathBuf, String> {
+    for dir in start.ancestors() {
         // A relative task path ends in the empty ancestor, which `read_dir`
         // cannot open; the current directory is the same repository root.
         let dir = if dir.as_os_str().is_empty() {
@@ -134,8 +136,8 @@ fn repo_root(task_dir: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "self-edit task {} is not inside the Evengate repository",
-        task_dir.display()
+        "no Evengate repository (`.git`, `Cargo.toml`, `src/`) at or above {}",
+        start.display()
     ))
 }
 

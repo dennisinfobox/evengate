@@ -2,20 +2,20 @@
 
 Last updated: 2026-11-29
 
-**Phase:** Month 2 closed; `docs/spec.md` §13 is fully settled. The remaining product questions are recorded in place with their ADRs: local Ollama per role (13.1, ADR-0030), Docker (13.2, ADR-0003), a local bare remote (13.3, ADR-0004), one repository per produced project (13.4, ADR-0031), terminal `git diff` review through v1 (13.5, ADR-0032), and a private repository until Month 6 (13.7, ADR-0033). Spec is v0.24.
+**Phase:** Month 3+ comfort has started. `ev new <spec.md>` creates `tasks/<title-slug>/spec.md` under the repository root and runs it in one command, so a task no longer needs a hand-made directory. Spec is v0.25.
 
 **Done since last handoff:**
-- `evengate` runs against local Ollama, model per role via `EVENGATE_MODEL_PLANNER|EXECUTOR|REVIEWER`; the reference executor is `qwen2.5-coder:14b` and the reviewer inherits it unless overridden; no hosted provider or dollar budget is wired in.
-- Produced projects get one repository each; Evengate stays separate and `tasks/*/project/` stays disposable. v0's local bare remote remains the offline stand-in; hosting replaces only the remote URL.
-- Review stays terminal `git diff` through v1; no diff viewer, TUI, or web UI will be built.
-- The repository stays private, unpublished, and unnamed until the Month 6 review.
-- §13.2 and §13.3 now also carry their existing ADR pointers, so the section reads as settled throughout.
+- `ev new` parses the spec, derives the slug from the title, writes the spec's bytes under `tasks/`, prints the path, and delegates to the same `run_spec` path as `ev run`.
+- Task creation is immutable: an existing event log at the slug is an error pointing at `ev run`; a `spec.md` with different bytes is an error asking for another title; identical bytes are idempotent and retryable.
+- `executor::repository_root` is now shared by self-edit base discovery and `ev new`, so the directory lands in the factory repo regardless of the working directory inside it.
+- Tests cover creation, idempotent retry, a different spec, and an existing log. A smoke run created a task from `.tmp/`, refused to advance past a missing self-edit target, and was cleaned up.
+- Checks: 120 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
 
 **In flight:** nothing.
 
 **Next:**
-1. Month 3+ comfort, first slice: add `ev new <spec.md>` so one command creates `tasks/<slug>/` from a spec and starts the task. Today the spec must already live in its task directory for `ev run`; multi-repo (ADR-0031) makes the per-project checkout the follow-on step.
-2. Then the task queue (`tasks/queue.jsonl`) and template selection by project type (§11).
+1. Month 3+ comfort: add the task queue. `ev queue <spec.md>` appends a pending spec to `tasks/queue.jsonl`; `ev next` takes the first pending entry, creates the task with `ev new` rules, and runs it. Keep it sequential (ADR-0005); decide the record shape and how completion is marked before coding.
+2. Then template selection by project type (§11).
 
 **Blockers:** none.
 
