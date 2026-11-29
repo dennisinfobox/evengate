@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.23
+# Evengate — Technical Specification v0.24
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.23:** §13 is fully settled, with each answer recorded in place: Docker (13.2, ADR-0003), a local bare remote (13.3, ADR-0004), local Ollama with a model per role (13.1, ADR-0030), one repository per produced project (13.4, ADR-0031), terminal `git diff` review through v1 (13.5, ADR-0032), and a private repository until Month 6 (13.7, ADR-0033).
 
 **Changes from v0.22:** a self-edit manifest may list files under `deleted`; the overlay removes exactly those paths, an unlisted file still survives, and a deletion must name an existing file. Generated projects cannot delete, and a path may not be both written and deleted (§7.4, §7.5, ADR-0029).
 
@@ -568,24 +570,40 @@ A task is a **self-improvement task** if its spec's `## Target` names a file und
 
 ## 13. Open Questions and Decisions
 
-Open design questions keep stable numbers. A resolved question records its answer in place and points to the ADR that settled it; unresolved ones are to be resolved before Week 3.
+Open design questions keep stable numbers. A resolved question records its answer in place and points to the ADR that settled it. Every question below is settled for v0; new questions get new numbers rather than reopening these.
 
 ### 13.1 LLM provider and model per role
 Planning, executing, and reviewing may use different models. Which, and at what budget?
 
-**Wire format settled by ADR-0006:** `LiveClient` speaks OpenAI-compatible chat completions, with the URL, key, and model per role supplied by the environment. The provider and budget are therefore configuration and remain open; no provider is wired into the code.
+**Wire format settled by ADR-0006:** `LiveClient` speaks OpenAI-compatible chat completions, with the URL, key, and model per role supplied by the environment.
+
+*Resolved by ADR-0030.*
+
+**v0 uses a local Ollama endpoint, configured per role.** `EVENGATE_MODEL_PLANNER`, `EVENGATE_MODEL_EXECUTOR`, and `EVENGATE_MODEL_REVIEWER` select each model, falling back to `EVENGATE_MODEL`; the reference executor is `qwen2.5-coder:14b`, the reviewer uses the same model unless a role-specific override is set, and the planner is never invoked. `EVENGATE_LLM_MAX_TOKENS` bounds output, and every response records its token usage in `AgentResponded`. No paid provider or dollar budget is wired in; a compatible hosted endpoint is configuration.
 
 ### 13.2 Sandbox choice on the target platform
-`bwrap` (Linux-only, lightweight) vs `docker` (cross-platform, heavier). Pick one for v0.
+
+*Resolved by ADR-0003.*
+
+**Docker with a locally built Rust image.** Gates run in `evengate-sandbox:1.100` with networking off; `bwrap` was rejected as Linux-only.
 
 ### 13.3 Git hosting
-Local bare repo, GitHub, or self-hosted? Affects `OpenPullRequest` implementation.
+
+*Resolved by ADR-0004 for v0.*
+
+**A local bare repository.** `OpenPullRequest` pushes `ev/<project>` to `tasks/<task>/artifacts/remote.git` and records a `file://` URL. Remote hosting is a later configuration change; ADR-0031 keeps one repository per produced project.
 
 ### 13.4 Multi-repo strategy
-One Evengate repo + one repo per produced project? Or a monorepo with subdirectories?
+
+*Resolved by ADR-0031.*
+
+**One repository per produced project; Evengate stays separate.** A task pushes `ev/<project>` to the project's repository. v0 keeps the per-task local bare remote from ADR-0004 as the offline stand-in, and adding hosting replaces only the remote URL. Generated trees under `tasks/*/project/` are disposable and never committed to Evengate.
 
 ### 13.5 Human review interface
-Terminal-based (`less` on the PR diff) or web (GitHub/GitLab UI)? v0 assumes terminal + `git diff`.
+
+*Resolved by ADR-0032.*
+
+**Terminal plus `git diff` through v1.** The owner reviews `git diff main..ev/<project>` and merges by hand; `ev` prints the branch at `RequestHumanReview` and implements no diff viewer, TUI, or web UI. A hosted remote supplies a web diff when one is wanted.
 
 ### 13.6 Concurrency
 *Resolved by ADR-0005.*
@@ -629,7 +647,10 @@ recovery), cross-task dependencies, distributed workers. Each of these
 is a separate spec, not a refactor of this one.
 
 ### 13.7 Domain and public presence
-`evengate.dev` availability, GitHub org name, whether to publish the crate publicly or keep it private. For a personal project, private is fine; if published, reserve the name on crates.io early.
+
+*Resolved by ADR-0033.*
+
+**Private through v0; revisit at Month 6.** The repository stays private, the crate is not published, and no domain or org name is reserved now. If the project goes public later, reserve the crates.io name before the first public push.
 
 ---
 
