@@ -127,6 +127,10 @@ pub fn parse(markdown: &str) -> Result<Spec, SpecError> {
         ));
     }
 
+    for target in &spec.target {
+        crate::target::validate_target(target).map_err(SpecError)?;
+    }
+
     Ok(spec)
 }
 

@@ -8,6 +8,7 @@ mod machine;
 mod sandbox;
 mod spec;
 mod state;
+mod target;
 
 use std::env;
 use std::fs;
