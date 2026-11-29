@@ -89,7 +89,7 @@ impl ExecCtx {
                 self.task_dir.display()
             )
         })?;
-        apply_manifest(&FileManifest { files }, &project, false)?;
+        apply_manifest(&FileManifest::from_files(files), &project, false)?;
         Ok(())
     }
 }
@@ -163,7 +163,7 @@ fn parse_executor_response(text: &str, raw_target: Option<&str>) -> Result<FileM
         }
         let mut files = BTreeMap::new();
         files.insert(path.to_string(), content);
-        return Ok(FileManifest { files });
+        return Ok(FileManifest::from_files(files));
     }
     FileManifest::parse(text)
 }
@@ -356,9 +356,7 @@ pub fn materialize(task_dir: &Path, lessons_dir: &Path) -> Result<MaterializeRep
             })
             .ok_or("self-edit log has no SelfEditBase event")?;
         report.files += apply_manifest(
-            &FileManifest {
-                files: files.clone(),
-            },
+            &FileManifest::from_files(files.clone()),
             &ctx.project_dir(),
             false,
         )?;
@@ -582,17 +580,18 @@ fn build_prompt(
             prompt,
             "\n# Output\nReturn the complete contents of `{target}` and nothing else. Make only the changes the task requires; preserve every unrelated line, function, and test exactly. Do not wrap the file in JSON, Markdown fences, or commentary. End the file with a newline."
         );
+    } else if self_edit {
+        prompt.push_str(
+            "\n# Output\nReturn one JSON object and nothing else:\n\
+             {\"files\": {\"relative/path\": \"file contents\"}, \"deleted\": [\"relative/path\"]}\n\
+             Every path must be relative, use `/`, and contain no `..`. Return only the files you changed and preserve every unrelated line, function, and test exactly. Every path you do not list stays as it is. List a path under `deleted` only when the task makes that file obsolete; omit `deleted` when nothing is removed, and never list the same path under both.\n",
+        );
     } else {
         prompt.push_str(
             "\n# Output\nReturn one JSON object and nothing else:\n\
              {\"files\": {\"relative/path\": \"file contents\"}}\n\
              Every path must be relative, use `/`, and contain no `..`. Include every file the project needs.\n",
         );
-        if self_edit {
-            prompt.push_str(
-                "Return only the files you changed. Make only the changes the task requires; preserve every unrelated line, function, and test exactly. Every unlisted path stays as it is; this task cannot delete files.\n",
-            );
-        }
     }
     Ok(prompt)
 }
@@ -735,14 +734,30 @@ fn push_list(prompt: &mut String, title: &str, items: &[String]) {
 }
 
 /// Write a manifest into `project/`. A generated project is replaced
-/// wholesale; a self-edit overlays, so unlisted files survive. Validation
-/// happens first, so a bad manifest cannot destroy work.
+/// wholesale; a self-edit overlays, so unlisted files survive and each
+/// `deleted` entry is removed. Validation and the deletion precheck happen
+/// first, so a bad manifest cannot destroy work.
 fn apply_manifest(manifest: &FileManifest, dst: &Path, overlay: bool) -> Result<usize, String> {
     manifest.validate()?;
+    if !manifest.deleted.is_empty() && !overlay {
+        return Err("a manifest cannot delete files outside a self-edit".into());
+    }
+    for path in &manifest.deleted {
+        if !dst.join(path).is_file() {
+            return Err(format!(
+                "cannot delete `{path}`: it is not a file in the project"
+            ));
+        }
+    }
     if !overlay && dst.exists() {
         fs::remove_dir_all(dst).map_err(|e| format!("cannot clear {}: {e}", dst.display()))?;
     }
     fs::create_dir_all(dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
+    // Deletions come first so a removed file can make room for a directory.
+    for path in &manifest.deleted {
+        let target = dst.join(path);
+        fs::remove_file(&target).map_err(|e| format!("cannot delete {}: {e}", target.display()))?;
+    }
     for (path, content) in &manifest.files {
         let target = dst.join(path);
         if let Some(parent) = target.parent() {
@@ -907,7 +922,7 @@ fn prepare_self_edit_base(
         )
     })?;
 
-    apply_manifest(&FileManifest { files }, project, false)?;
+    apply_manifest(&FileManifest::from_files(files), project, false)?;
     git_step(events, project, &["init", "-q", "-b", "main"])?;
     git_step(events, project, &["add", "-A"])?;
     let base = format!("ev: initialize {}", ctx.project_name);
@@ -1289,7 +1304,8 @@ mod tests {
         assert!(
             manifest_prompt.contains("preserve every unrelated line, function, and test exactly")
         );
-        assert!(manifest_prompt.contains("cannot delete files"));
+        assert!(manifest_prompt.contains("\"deleted\": [\"relative/path\"]"));
+        assert!(manifest_prompt.contains("only when the task makes that file obsolete"));
     }
 
     #[test]
@@ -1475,7 +1491,7 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("Cargo.toml".to_string(), "name = \"hello\"\n".to_string());
         files.insert("src/main.rs".to_string(), "fn main() {}\n".to_string());
-        let manifest = FileManifest { files };
+        let manifest = FileManifest::from_files(files);
 
         assert_eq!(apply_manifest(&manifest, &project, false).unwrap(), 2);
         assert!(!project.join("old").exists());
@@ -1483,6 +1499,51 @@ mod tests {
             fs::read_to_string(project.join("src/main.rs")).unwrap(),
             "fn main() {}\n"
         );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn apply_manifest_deletes_files_only_in_an_overlay() {
+        let root = env::temp_dir().join(format!("evengate-apply-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = root.join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("src/old.rs"), "fn old() {}\n").unwrap();
+        fs::write(project.join("src/keep.rs"), "fn keep() {}\n").unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "src/keep.rs".to_string(),
+            "fn keep() { changed }\n".to_string(),
+        );
+        let manifest = FileManifest {
+            files,
+            deleted: vec!["src/old.rs".to_string()],
+        };
+        assert_eq!(apply_manifest(&manifest, &project, true).unwrap(), 1);
+        assert!(!project.join("src/old.rs").exists());
+        assert_eq!(
+            fs::read_to_string(project.join("src/keep.rs")).unwrap(),
+            "fn keep() { changed }\n"
+        );
+
+        // A missing deletion is rejected before anything is written.
+        let mut files = BTreeMap::new();
+        files.insert("src/keep.rs".to_string(), "lost".to_string());
+        let missing = FileManifest {
+            files,
+            deleted: vec!["src/gone.rs".to_string()],
+        };
+        assert!(apply_manifest(&missing, &project, true).is_err());
+        assert_eq!(
+            fs::read_to_string(project.join("src/keep.rs")).unwrap(),
+            "fn keep() { changed }\n"
+        );
+
+        // A replace manifest has no base and cannot delete.
+        assert!(apply_manifest(&manifest, &project, false).is_err());
+        assert!(project.join("src/keep.rs").exists());
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1497,7 +1558,7 @@ mod tests {
 
         let mut files = BTreeMap::new();
         files.insert("../escape.txt".to_string(), "x".to_string());
-        assert!(apply_manifest(&FileManifest { files }, &project, false).is_err());
+        assert!(apply_manifest(&FileManifest::from_files(files), &project, false).is_err());
         assert!(project.join("keep.txt").exists());
         assert!(!root.join("escape.txt").exists());
 
@@ -1570,6 +1631,7 @@ mod tests {
         let mut base = BTreeMap::new();
         base.insert("src/main.rs".to_string(), "fn main() {}\n".to_string());
         base.insert("src/other.rs".to_string(), "fn other() {}\n".to_string());
+        base.insert("src/old.rs".to_string(), "fn old() {}\n".to_string());
         let mut context = Context::from_spec(&Spec {
             title: "Edit".into(),
             goal: "g".into(),
@@ -1583,6 +1645,7 @@ mod tests {
         assert!(prompt.contains("# Changed files"));
         assert!(prompt.contains("--- src/main.rs ---\nfn main() { changed }"));
         assert!(!prompt.contains("--- src/other.rs ---"));
+        assert!(prompt.contains("# Deleted files\n- src/old.rs"));
         assert!(prompt.contains("- src/other.rs"));
         assert!(!prompt.contains("fn main() {}\n"));
 
@@ -1717,6 +1780,50 @@ mod tests {
             "fn keep() {}\n"
         );
         assert!(!task.join("project/stale.txt").exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn materialize_replays_a_self_edit_deletion() {
+        let root = materialize_dir("self-edit-delete");
+        let task = root.join("self-edit");
+        let lessons = root.join("lessons");
+        log::append_event(
+            &task,
+            &Event::TaskCreated {
+                spec: Spec {
+                    title: "Self Edit".into(),
+                    goal: "g".into(),
+                    target: vec!["src".into()],
+                    ..Spec::default()
+                },
+                gates: gate::MANDATORY_V0.to_vec(),
+            },
+        )
+        .unwrap();
+        let mut base = BTreeMap::new();
+        base.insert("src/main.rs".to_string(), "fn main() {}\n".to_string());
+        base.insert("src/old.rs".to_string(), "fn old() {}\n".to_string());
+        log::append_event(&task, &Event::SelfEditBase { files: base }).unwrap();
+        log::append_event(
+            &task,
+            &Event::AgentResponded {
+                role: AgentRole::Executor,
+                response: r#"{"files":{"src/main.rs":"fn main() { changed }\n"},"deleted":["src/old.rs"]}"#.into(),
+                tokens: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let report = materialize(&task, &lessons).unwrap();
+        assert_eq!(report.responses, 1);
+        assert_eq!(report.files, 3);
+        assert_eq!(
+            fs::read_to_string(task.join("project/src/main.rs")).unwrap(),
+            "fn main() { changed }\n"
+        );
+        assert!(!task.join("project/src/old.rs").exists());
 
         fs::remove_dir_all(&root).unwrap();
     }

@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -79,9 +79,20 @@ pub trait LlmClient {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileManifest {
     pub files: BTreeMap<String, String>,
+    /// Files the agent removes from the project. Only a self-edit overlay
+    /// accepts deletions; a generated project is written from `files` alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
 }
 
 impl FileManifest {
+    pub fn from_files(files: BTreeMap<String, String>) -> Self {
+        FileManifest {
+            files,
+            deleted: Vec::new(),
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         let manifest: FileManifest = serde_json::from_str(strip_fence(text))
             .map_err(|e| format!("agent response is not a file manifest: {e}"))?;
@@ -90,13 +101,13 @@ impl FileManifest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.files.is_empty() {
-            return Err("agent manifest contains no files".into());
+        if self.files.is_empty() && self.deleted.is_empty() {
+            return Err("agent manifest contains no changes".into());
         }
-        if self.files.len() > MAX_FILES {
+        let entries = self.files.len() + self.deleted.len();
+        if entries > MAX_FILES {
             return Err(format!(
-                "agent manifest has {} files (max {MAX_FILES})",
-                self.files.len()
+                "agent manifest has {entries} entries (max {MAX_FILES})"
             ));
         }
         let mut total = 0usize;
@@ -116,6 +127,16 @@ impl FileManifest {
             return Err(format!(
                 "agent manifest is {total} bytes (max {MAX_TOTAL_BYTES})"
             ));
+        }
+        let mut seen = BTreeSet::new();
+        for path in &self.deleted {
+            validate_path(path)?;
+            if self.files.contains_key(path) {
+                return Err(format!("manifest both writes and deletes `{path}`"));
+            }
+            if !seen.insert(path.as_str()) {
+                return Err(format!("manifest deletes `{path}` more than once"));
+            }
         }
         Ok(())
     }
@@ -226,9 +247,8 @@ impl TemplateClient {
 
 impl LlmClient for TemplateClient {
     fn complete(&self, _request: &LlmRequest) -> Result<LlmResponse, String> {
-        let manifest = FileManifest {
-            files: read_template_files(&self.templates, &self.crate_name)?,
-        };
+        let manifest =
+            FileManifest::from_files(read_template_files(&self.templates, &self.crate_name)?);
         manifest.validate()?;
         let text =
             serde_json::to_string(&manifest).map_err(|e| format!("cannot encode manifest: {e}"))?;
@@ -671,6 +691,39 @@ mod tests {
             assert!(
                 FileManifest::parse(&json).is_err(),
                 "path {path:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_accepts_and_validates_deletions() {
+        let mixed = FileManifest::parse(
+            r#"{"files":{"src/new.rs":"fn new() {}\n"},"deleted":["src/old.rs"]}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed.deleted, vec!["src/old.rs".to_string()]);
+
+        let only = FileManifest::parse(r#"{"files":{},"deleted":["src/old.rs"]}"#).unwrap();
+        assert!(only.files.is_empty());
+        assert_eq!(only.deleted.len(), 1);
+
+        let encoded = serde_json::to_string(&FileManifest::from_files(BTreeMap::from([(
+            "src/main.rs".to_string(),
+            "fn main() {}\n".to_string(),
+        )])))
+        .unwrap();
+        assert!(!encoded.contains("deleted"));
+
+        for json in [
+            r#"{"files":{},"deleted":["../escape"]}"#,
+            r#"{"files":{},"deleted":["/etc/passwd"]}"#,
+            r#"{"files":{},"deleted":["src/a.rs","src/a.rs"]}"#,
+            r#"{"files":{"src/a.rs":"x"},"deleted":["src/a.rs"]}"#,
+            r#"{"files":{},"deleted":[]}"#,
+        ] {
+            assert!(
+                FileManifest::parse(json).is_err(),
+                "{json} should be rejected"
             );
         }
     }
