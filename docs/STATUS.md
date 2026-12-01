@@ -1,20 +1,19 @@
 # Status
 
-Last updated: 2026-11-29
+Last updated: 2026-12-01
 
-**Phase:** Month 3+ comfort — `ev list` is in. It prints pending queue titles in order and every task directory's phase folded from `events.jsonl`, with `unstarted` for a spec that has no events. Spec is v0.28.
+**Phase:** Month 3+ comfort — `LiveClient` can set reasoning effort. `EVENGATE_LLM_REASONING_EFFORT` is passed through as the OpenAI-compatible `reasoning_effort` field on every request; `none` disables thinking on DeepSeek, and blank or unset omits the field. Spec is v0.29.
 
 **Done since last handoff:**
-- `ev list` requires the repository root, reads `tasks/queue.jsonl`, and prints each queued spec title (plus `[template: <name>]` when selected).
-- Task phases come from folding each `tasks/<id>/events.jsonl` through `reduce`, not from `state.json`, so a stale or missing snapshot cannot misreport a task. Directories are sorted; a spec with no log is `unstarted`; non-directories and directories with neither a spec nor a log are ignored.
-- The command is read-only: it writes no snapshot and calls no model, gate, or sandbox. `ev list extra` is a usage error.
-- Tests cover queue order, template display data, folded terminal phase, unstarted directories, and sorted task output.
-- Checks: 133 tests pass; `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- `LiveClient` reads `EVENGATE_LLM_REASONING_EFFORT`, trims it, treats blank as unset, and sends `reasoning_effort` only when configured. Existing providers and recorded replay see no change.
+- The field changes sampling behavior, not the prompt: `prompt_hash` is unchanged, and the raw response plus token usage remain in `AgentResponded`.
+- Tests cover the wire body with `reasoning_effort: none` and its absence when unset. `cargo check --locked`, `cargo test --locked` (268 passed), `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- Docs: spec v0.29 (§7.5), README live-mode env list, ADR-0038.
 
 **In flight:** nothing.
 
 **Next:**
-1. Owner decision: the Month 3+ comfort list (queue, template selection, CLI ergonomics) and its exit criterion are complete. Choose the next milestone or slice.
+1. Owner decision: choose the next milestone or slice.
 
 **Blockers:** none.
 

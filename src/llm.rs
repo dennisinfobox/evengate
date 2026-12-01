@@ -347,6 +347,7 @@ pub struct LiveClient {
     models: RoleModels,
     timeout: Duration,
     max_tokens: Option<u64>,
+    reasoning_effort: Option<String>,
 }
 
 impl LiveClient {
@@ -366,12 +367,17 @@ impl LiveClient {
         let max_tokens = env::var("EVENGATE_LLM_MAX_TOKENS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok());
+        let reasoning_effort = env::var("EVENGATE_LLM_REASONING_EFFORT")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         Ok(LiveClient {
             url,
             api_key,
             models: RoleModels::from_env(),
             timeout,
             max_tokens,
+            reasoning_effort,
         })
     }
 }
@@ -402,6 +408,7 @@ impl LlmClient for LiveClient {
                 },
             ],
             max_tokens: self.max_tokens,
+            reasoning_effort: self.reasoning_effort.as_deref(),
             response_format: (request.format == RequestFormat::Default).then_some(ResponseFormat {
                 kind: "json_object",
             }),
@@ -462,6 +469,8 @@ struct ChatRequest<'a> {
     messages: Vec<ChatMessageIn<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat>,
 }
@@ -829,6 +838,7 @@ mod tests {
         status: &'static str,
         payload: String,
         expect_json: bool,
+        expected_effort: Option<&'static str>,
     ) -> (String, thread::JoinHandle<Option<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -871,6 +881,10 @@ mod tests {
             } else {
                 assert!(sent.get("response_format").is_none());
             }
+            match expected_effort {
+                Some(effort) => assert_eq!(sent["reasoning_effort"], effort),
+                None => assert!(sent.get("reasoning_effort").is_none()),
+            }
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
@@ -894,6 +908,7 @@ mod tests {
             },
             timeout: Duration::from_secs(5),
             max_tokens: None,
+            reasoning_effort: None,
         }
     }
 
@@ -904,7 +919,7 @@ mod tests {
             "usage": { "prompt_tokens": 3, "completion_tokens": 4 }
         })
         .to_string();
-        let (url, server) = stub_server("200 OK", payload, true);
+        let (url, server) = stub_server("200 OK", payload, true, None);
         let response = live_client(url).complete(&request("hello prompt")).unwrap();
         assert_eq!(response.text, "{\"files\":{\"a.txt\":\"hi\"}}");
         assert_eq!(
@@ -918,13 +933,27 @@ mod tests {
     }
 
     #[test]
+    fn live_client_sends_reasoning_effort_when_configured() {
+        let payload = serde_json::json!({
+            "choices": [{ "message": { "content": "{\"files\":{\"a.txt\":\"hi\"}}" } }],
+            "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+        })
+        .to_string();
+        let (url, server) = stub_server("200 OK", payload, true, Some("none"));
+        let mut client = live_client(url);
+        client.reasoning_effort = Some("none".into());
+        client.complete(&request("hello prompt")).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn single_file_requests_omit_json_mode() {
         let payload = serde_json::json!({
             "choices": [{"message": {"content": "fn main() {}\n"}}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 2}
         })
         .to_string();
-        let (url, server) = stub_server("200 OK", payload, false);
+        let (url, server) = stub_server("200 OK", payload, false, None);
         let mut req = request("hello prompt");
         req.format = RequestFormat::SingleFile;
         let response = live_client(url).complete(&req).unwrap();
@@ -938,6 +967,7 @@ mod tests {
             "500 Internal Server Error",
             r#"{"error":"provider exploded"}"#.to_string(),
             true,
+            None,
         );
         let error = live_client(url)
             .complete(&request("hello prompt"))
@@ -955,6 +985,7 @@ mod tests {
             models: RoleModels::default(),
             timeout: Duration::from_secs(1),
             max_tokens: None,
+            reasoning_effort: None,
         };
         let error = client.complete(&request("x")).unwrap_err();
         assert!(error.contains("EVENGATE_MODEL_EXECUTOR"), "{error}");

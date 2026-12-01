@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.28
+# Evengate — Technical Specification v0.29
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.28:** `LiveClient` reads `EVENGATE_LLM_REASONING_EFFORT` and sends it as the OpenAI-compatible `reasoning_effort` field when set; blank or unset omits the field, so provider defaults are unchanged (§7.5, ADR-0038).
 
 **Changes from v0.27:** `ev list` prints the pending queue titles in order and every task directory's phase, folded from its event log, plus `unstarted` for a spec with no events (§6.4, ADR-0037).
 
@@ -345,7 +347,7 @@ A self-edit with exactly one file target skips JSON: the request switches to `Re
 
 The executor writes the lessons to `lessons/<task-id>.md`; the raw response remains the event-log record from which that file can be reconstructed.
 
-**LiveClient** speaks the OpenAI-compatible chat-completions wire format. URL, key, per-role model, timeout, and optional token cap come from the environment — `EVENGATE_LLM_URL`, `EVENGATE_LLM_API_KEY`, `EVENGATE_MODEL_PLANNER|EXECUTOR|REVIEWER` (fallback `EVENGATE_MODEL`), `EVENGATE_LLM_TIMEOUT_SECS`, `EVENGATE_LLM_MAX_TOKENS`. Every request sets `response_format: {"type":"json_object"}` because both roles must answer with one JSON object; a provider that ignores the field behaves as before. The wire format is fixed; the vendor is not.
+**LiveClient** speaks the OpenAI-compatible chat-completions wire format. URL, key, per-role model, timeout, optional token cap, and optional reasoning effort come from the environment — `EVENGATE_LLM_URL`, `EVENGATE_LLM_API_KEY`, `EVENGATE_MODEL_PLANNER|EXECUTOR|REVIEWER` (fallback `EVENGATE_MODEL`), `EVENGATE_LLM_TIMEOUT_SECS`, `EVENGATE_LLM_MAX_TOKENS`, `EVENGATE_LLM_REASONING_EFFORT`. Every request sets `response_format: {"type":"json_object"}` because both roles must answer with one JSON object; a provider that ignores the field behaves as before. `EVENGATE_LLM_REASONING_EFFORT` is sent verbatim as the `reasoning_effort` field on every request; `none` disables thinking on DeepSeek, while other providers define their own accepted values. A blank or unset value omits the field, so the provider default is unchanged. The wire format is fixed; the vendor is not.
 
 **Client selection.** `EVENGATE_LLM=template|live|recorded`. Unset means `live` when `EVENGATE_LLM_URL` is set, otherwise `template`. `TemplateClient` is the deterministic offline agent: it renders `templates/bin` the same way the seed kernel did, so the hello scenario stays reproducible without credentials. When a spec names `## Template`, that directory is rendered instead of the `EVENGATE_TEMPLATES` default.
 
