@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use crate::event::{AgentRole, Event, GateId, GateResult};
+use crate::forge;
 use crate::gate;
 use crate::knowledge::{self, Lesson};
 use crate::llm::{
@@ -999,6 +1000,24 @@ fn clear_worktree(project: &Path) -> Result<(), String> {
 }
 
 fn open_pull_request(branch: &str, ctx: &ExecCtx) -> Result<Vec<Event>, String> {
+    // A self-edit's base is a fresh commit of the recorded tree, so its history
+    // is unrelated to a hosted repository. Hosting is for generated projects;
+    // a self-edit keeps the per-task bare remote that replay understands.
+    let hosted = if ctx.self_edit {
+        None
+    } else {
+        forge::config(&ctx.project_name)?
+    };
+    open_pull_request_with(branch, ctx, hosted.as_ref())
+}
+
+/// `hosted` is the environment-backed configuration in production and an
+/// explicit value in tests, so the offline bare-remote path stays the default.
+fn open_pull_request_with(
+    branch: &str,
+    ctx: &ExecCtx,
+    hosted: Option<&forge::GitHost>,
+) -> Result<Vec<Event>, String> {
     let project = ctx.project_dir();
     if !project.is_dir() {
         return Err(format!("project directory missing: {}", project.display()));
@@ -1058,23 +1077,43 @@ fn open_pull_request(branch: &str, ctx: &ExecCtx) -> Result<Vec<Event>, String> 
         ],
     )?;
 
-    let bare = std::path::absolute(ctx.task_dir.join("artifacts").join("remote.git"))
-        .map_err(|e| format!("cannot resolve remote path: {e}"))?;
-    let bare_path = bare
-        .to_str()
-        .ok_or_else(|| format!("non-UTF-8 path: {}", bare.display()))?
-        .to_string();
-    if !bare.exists() {
-        if let Some(parent) = bare.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let url = match hosted {
+        Some(host) => {
+            git_step(
+                &mut events,
+                &project,
+                &["push", "-q", &host.push_url, "main"],
+            )?;
+            git_step(
+                &mut events,
+                &project,
+                &["push", "-q", &host.push_url, branch],
+            )?;
+            let body = format!(
+                "{}\n\nOpened by Evengate after every gate passed.",
+                ctx.context.goal
+            );
+            forge::open_pull_request(host, branch, &ctx.title, &body)?
         }
-        git_step(&mut events, &project, &["init", "-q", "--bare", &bare_path])?;
-    }
-    git_step(&mut events, &project, &["push", "-q", &bare_path, "main"])?;
-    git_step(&mut events, &project, &["push", "-q", &bare_path, branch])?;
-
-    let url = format!("file:///{}#{}", bare_path.replace('\\', "/"), branch);
+        None => {
+            let bare = std::path::absolute(ctx.task_dir.join("artifacts").join("remote.git"))
+                .map_err(|e| format!("cannot resolve remote path: {e}"))?;
+            let bare_path = bare
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 path: {}", bare.display()))?
+                .to_string();
+            if !bare.exists() {
+                if let Some(parent) = bare.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                git_step(&mut events, &project, &["init", "-q", "--bare", &bare_path])?;
+            }
+            git_step(&mut events, &project, &["push", "-q", &bare_path, "main"])?;
+            git_step(&mut events, &project, &["push", "-q", &bare_path, branch])?;
+            format!("file:///{}#{}", bare_path.replace('\\', "/"), branch)
+        }
+    };
     events.push(Event::PrOpened { url });
     Ok(events)
 }
@@ -2148,6 +2187,99 @@ mod tests {
             String::from_utf8_lossy(&diff.stdout).trim(),
             "M\tsrc/main.rs"
         );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hosted_pull_request_pushes_to_the_remote_and_records_the_api_url() {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let root = materialize_dir("hosted-pr");
+        let task = root.join("sum-cli");
+        let project = task.join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let remote = root.join("remote.git");
+        let init = Process::new("git")
+            .args(["init", "-q", "--bare", remote.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line == "\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let payload = r#"{"html_url":"https://github.com/dennis/sum-cli/pull/3"}"#;
+            let response = format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            request
+        });
+
+        let spec = Spec {
+            title: "Sum CLI".into(),
+            goal: "g".into(),
+            ..Spec::default()
+        };
+        let ctx = ExecCtx::new(&task, &spec).unwrap();
+        let host = forge::GitHost {
+            push_url: remote.to_str().unwrap().to_string(),
+            repo: "dennis/sum-cli".into(),
+            token: "secret".into(),
+            api_url,
+        };
+        let events = open_pull_request_with("ev/sum-cli", &ctx, Some(&host)).unwrap();
+        assert!(matches!(
+            events.last(),
+            Some(Event::PrOpened { url }) if url == "https://github.com/dennis/sum-cli/pull/3"
+        ));
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /repos/dennis/sum-cli/pulls "),
+            "{request}"
+        );
+
+        for reference in ["main", "ev/sum-cli"] {
+            let output = Process::new("git")
+                .args([
+                    "--git-dir",
+                    remote.to_str().unwrap(),
+                    "rev-parse",
+                    "--verify",
+                    reference,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "missing {reference}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
 
         fs::remove_dir_all(&root).unwrap();
     }

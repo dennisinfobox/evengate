@@ -2,16 +2,20 @@
 
 Last updated: 2026-12-02
 
-**Phase:** Month 3+ comfort — the v0 roadmap is delivered. `ev new`, `ev queue`/`ev next`, and `ev list` cover one-command task creation and tracking; specs can select a template; dismissed lessons are global. `tasks/deepseek-smoke` is approved and merged. Spec is v0.30.
+**Phase:** v1 hosting. Hosting is opt-in: with `EVENGATE_GIT_REMOTE` set, `OpenPullRequest` pushes to a real repository and opens a GitHub pull request, recording its URL; unset keeps the offline bare remote. Spec is v0.31.
 
 **Done since last handoff:**
-- The owner approved `tasks/deepseek-smoke`; `HumanApproved` and `Merged` are in its log, and commit `4be301f` records the task directory and `lessons/deepseek-smoke.md`.
-- No task is in flight and `tasks/queue.jsonl` is absent; every task directory is terminal except the frozen `tasks/hello` seed evidence (ADR-0015).
+- `src/forge.rs` reads `EVENGATE_GIT_REMOTE` (`{project}` template), `EVENGATE_GIT_TOKEN`, optional `EVENGATE_GIT_REPO` and `EVENGATE_GIT_API_URL`, pushes `main` + `ev/<project>`, posts the pull request, reuses an existing open one on `422`, and records `html_url` in `PrOpened`.
+- The token only travels in the `Authorization` header; a push URL with embedded credentials is refused before git runs, so `CommandExecuted` cannot record it. Self-edits keep the local bare remote.
+- `tasks/deepseek-smoke` remains merged with its evidence committed (`4be301f`); the queue is empty.
+- Tests: 149 per target, including 11 forge tests and a hosted push/API integration test. `cargo check --locked`, `cargo test --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- Docs: spec v0.31 (§6.2, §7.4, §7.10, §13.3, §13.4, §12), README, ADR-0040.
 
 **In flight:** nothing.
 
 **Next:**
-1. Owner decision: choose the next milestone. The roadmap (§11) ends at Month 3+ comfort, so this is new scope.
+1. Owner decision: create an empty private repository and a token, export `EVENGATE_GIT_REMOTE`/`EVENGATE_GIT_TOKEN`, and run one generated task end-to-end to prove the hosted flow.
+2. Optional slice: `ev approve` currently records the human decision without checking the host; tie the recorded merge to the host's merged pull request (merge commit) if that evidence matters.
 
 **Blockers:** none.
 

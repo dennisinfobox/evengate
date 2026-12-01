@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.30
+# Evengate — Technical Specification v0.31
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.30:** hosting is opt-in. `EVENGATE_GIT_REMOTE` (a `{project}` template) makes `OpenPullRequest` push to a real repository and open a GitHub pull request through `api.github.com`, recording its URL; unset keeps the offline bare remote. The token comes from `EVENGATE_GIT_TOKEN` and never enters the log; a push URL that embeds credentials is refused (§7.10, §13.3, ADR-0040).
 
 **Changes from v0.29:** a dismissed lesson is recorded in the reserved `rules/.dismissed.md`, so later tasks do not propose it again; removing the bullet re-enables it. `ev approve`, `ev reject`, and `ev revise` name the pending promotions instead of only reporting the phase (§7.8, ADR-0039).
 
@@ -176,6 +178,7 @@ Both binaries compile from the same `src/main.rs`. `ev` is the everyday command;
 | `event.rs` | Yes | Serialization is stable (JSONL with sorted keys) |
 | `executor.rs` | No (by design) | Wraps side effects; emits events |
 | `llm/` | No (by design) | Live impl calls the API; `recorded` impl replays from the log |
+| `forge.rs` | No (by design) | Pushes to the host and opens the pull request; the URL is recorded in `PrOpened` |
 | `gate.rs` | Partially | Most gates deterministic; review gate is LLM-backed and recorded |
 | `sandbox.rs` | No (by design) | Spawns processes |
 
@@ -314,6 +317,8 @@ The executor must never mutate `State` directly. It only returns events. A faili
 
 The same module owns `materialize`: it applies recorded executor manifests and reviewer lessons to disk in log order. It is the impure counterpart to `ev replay`, not part of the `Command` loop, and it never changes the log or the snapshot.
 
+**Hosted pull requests.** When `EVENGATE_GIT_REMOTE` is set, `OpenPullRequest` pushes `main` and `ev/<project>` to that repository instead of the task's bare remote, then asks the host to open a pull request against `main`; the returned web URL is the `PrOpened` payload (§7.10). The repository must already exist and be empty before the first push, because Evengate pushes a fresh history rather than creating or rewriting one. A self-edit keeps the offline bare remote: its base is a fresh commit of the recorded tree, so its history cannot be reviewed against a hosted repository.
+
 **Self-edit tasks.** A spec whose `## Target` lists a path under `src/` is a self-improvement task (§10.2). When `ev run` creates the task, it reads this repository — excluding `.git`, `target`, `.tmp`, the generated `tasks/*/project` and `tasks/*/artifacts` trees, and each task's `events.jsonl` and `state.json` — and records it as `SelfEditBase` immediately after `TaskCreated`. The base is therefore in the log before any model call, and `project/` is rebuilt from it rather than from the live checkout. The executor prompt carries the target files and a repository path map; the agent returns only the files it changed. A single-file self-edit returns that file as plain text; a directory or multi-file self-edit returns the manifest. The response overlays `project/`, so an unlisted file survives; a path listed under `deleted` is removed, and the manifest is rejected if a deleted path is not an existing file. A generated project has no base, so its manifest may not delete. The copy is the separate checkout the deterministic gates judge in the sandbox, so the live working tree is never mutated. The offline `TemplateClient` refuses a self-edit, because rendering `templates/bin` would replace Evengate with an unrelated crate. When the PR opens, `main` is committed from `SelfEditBase` first, so the feature branch is a real diff.
 
 ### 7.5 `llm/` — the model boundary
@@ -444,6 +449,20 @@ This is Evengate's real moat. A vector index can be added later without changing
 ### 7.9 `queue.rs` — pending task specs
 
 `tasks/queue.jsonl` holds one `{"spec": "<markdown>"}` object per line. The module reads, appends, and atomically rewrites that file and knows nothing about task state. `ev queue` validates a spec and refuses a title that already has a task log or queue entry; `ev next` creates `tasks/<slug>/spec.md` from the first entry and removes the entry only after the directory exists. An empty queue removes the file. The queue stores no status, timestamps, or completion: once a task exists, its event log is the record.
+
+### 7.10 `forge.rs` — the hosting boundary
+
+```rust
+pub struct GitHost { pub push_url: String, pub repo: String, pub token: String, pub api_url: String }
+pub fn config(project: &str) -> Result<Option<GitHost>, String>;
+pub fn open_pull_request(host: &GitHost, branch: &str, title: &str, body: &str) -> Result<String, String>;
+```
+
+Hosting is off unless `EVENGATE_GIT_REMOTE` is set. The value is a template: `{project}` becomes the spec-title slug, so `git@github.com:owner/{project}.git` gives every project its own repository per ADR-0031. `EVENGATE_GIT_REPO` optionally overrides the `owner/name` the API needs when the push URL cannot be parsed; otherwise it is read from the remote. `EVENGATE_GIT_API_URL` defaults to `https://api.github.com` and accepts an `http://` value for a local test server.
+
+`EVENGATE_GIT_TOKEN` is the API credential. It is read from the environment and sent only in the `Authorization` header; neither the request nor the header becomes an event, so the token never reaches `events.jsonl`. A push URL that embeds credentials (`https://user:token@host/...`, or any user info on an HTTP(S) URL) is rejected before git runs, because `CommandExecuted` records the command line verbatim. SSH remotes (`git@host:owner/repo.git`) and credential helpers keep the token out of the log.
+
+The client posts the pull-request request (`title`, `head`, `base: main`, `body`) and records the returned `html_url`. A `422` means an open pull request already exists for that head — a retry after an interrupted run — so the open pull request is looked up and its URL reused instead of failing. Any other non-2xx status fails the command with the host's message. Replay never calls this module: the URL is in the log.
 
 ---
 
@@ -592,6 +611,7 @@ A task is a **self-improvement task** if its spec's `## Target` names a file und
 | Over-engineering crate selection | Crate policy is in this document and enforced by review; add a crate → update this spec first |
 | Knowledge decay (lessons pile up unread) | Promotion rule: ≥ 3 repetitions → human review → `rules/`. Otherwise lessons age out after 30 days |
 | Agent self-certification loophole | The executing role has no gate-passing API. Gates are invoked only by `executor.rs` in response to `Command::RunGate` |
+| Hosting token leaks into the log | The token is read from the environment and sent only in the `Authorization` header; HTTP requests are not events, and a push URL with embedded credentials is refused (§7.10) |
 | Name drifts from behavior | Principle 12: any change bypassing the event log or circumventing a gate is a regression by definition. The name is the contract |
 
 ---
@@ -617,15 +637,15 @@ Planning, executing, and reviewing may use different models. Which, and at what 
 
 ### 13.3 Git hosting
 
-*Resolved by ADR-0004 for v0.*
+*Resolved by ADR-0040; supersedes the v0-only answer in ADR-0004.*
 
-**A local bare repository.** `OpenPullRequest` pushes `ev/<project>` to `tasks/<task>/artifacts/remote.git` and records a `file://` URL. Remote hosting is a later configuration change; ADR-0031 keeps one repository per produced project.
+**Hosted repositories, opt-in.** With `EVENGATE_GIT_REMOTE` set, `OpenPullRequest` pushes `main` and `ev/<project>` to a real repository and opens a GitHub pull request against `main`, recording its web URL in `PrOpened` (§7.10). Without it, the per-task local bare remote from ADR-0004 remains the offline default, so replay and the existing seed runs are unchanged. The owner creates each repository empty; Evengate pushes a fresh history rather than creating or rewriting one. Self-edits stay on the local bare remote because their base commit is rebuilt from the logged tree.
 
 ### 13.4 Multi-repo strategy
 
 *Resolved by ADR-0031.*
 
-**One repository per produced project; Evengate stays separate.** A task pushes `ev/<project>` to the project's repository. v0 keeps the per-task local bare remote from ADR-0004 as the offline stand-in, and adding hosting replaces only the remote URL. Generated trees under `tasks/*/project/` are disposable and never committed to Evengate.
+**One repository per produced project; Evengate stays separate.** A task pushes `ev/<project>` to the project's repository. v0 keeps the per-task local bare remote from ADR-0004 as the offline stand-in; hosting uses the same push with a configured remote and then opens the pull request through the host API (ADR-0040). Generated trees under `tasks/*/project/` are disposable and never committed to Evengate.
 
 ### 13.5 Human review interface
 

@@ -4,7 +4,7 @@ A deterministic, Rust-native software factory that builds and improves itself un
 
 **Evengate** = *event* + *gate*: all state is derived from an append-only event log, and nothing moves without passing a gate.
 
-Status: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort has `ev new` and a pending-task queue. See `docs/STATUS.md`.
+Status: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort has `ev new`, a pending-task queue, and opt-in hosting that opens a real pull request. See `docs/STATUS.md`.
 
 ## Documentation
 
@@ -47,11 +47,22 @@ cargo run --locked --bin ev -- promote <task-dir> --reviewer <your-name>
 cargo run --locked --bin ev -- dismiss <task-dir> --reviewer <your-name>
 ```
 
+To review on the host, create an empty repository per project and export the hosting pair before the run:
+
+```sh
+export EVENGATE_GIT_REMOTE='git@github.com:<owner>/{project}.git'
+export EVENGATE_GIT_TOKEN='<token with repo scope>'
+```
+
+`ev` then pushes and opens a pull request against `main`; merge it on the host, then record the approval with `ev approve`.
+
 `tasks/hello` is the frozen seed-kernel run. It predates the mandatory review gate, so `ev replay tasks/hello` intentionally reports a pre-gate anomaly instead of matching its snapshot (ADR-0015).
 
 Binaries: `ev` (daily use) and `evengate` (scripts, CI), both built from `src/main.rs`.
 
-Environment: `EVENGATE_SANDBOX_IMAGE`, `EVENGATE_SANDBOX_TIMEOUT_SECS`, `EVENGATE_SANDBOX_MEMORY` (default `2g`), `EVENGATE_SANDBOX_CPUS` (default `2`), `EVENGATE_SANDBOX_PIDS` (default `256`), `EVENGATE_TEMPLATES`, `EVENGATE_LESSONS_DIR` (default `lessons/`), `EVENGATE_RULES_DIR` (default `rules/`).
+Environment: `EVENGATE_SANDBOX_IMAGE`, `EVENGATE_SANDBOX_TIMEOUT_SECS`, `EVENGATE_SANDBOX_MEMORY` (default `2g`), `EVENGATE_SANDBOX_CPUS` (default `2`), `EVENGATE_SANDBOX_PIDS` (default `256`), `EVENGATE_TEMPLATES`, `EVENGATE_LESSONS_DIR` (default `lessons/`), `EVENGATE_RULES_DIR` (default `rules/`), `EVENGATE_GIT_REMOTE`, `EVENGATE_GIT_TOKEN`, `EVENGATE_GIT_REPO`, `EVENGATE_GIT_API_URL`.
+
+Hosting is opt-in. `EVENGATE_GIT_REMOTE` is a push URL template whose `{project}` becomes the spec-title slug; `EVENGATE_GIT_TOKEN` is the API credential. `EVENGATE_GIT_REPO` (`owner/{project}`) overrides the repository derived from the remote, and `EVENGATE_GIT_API_URL` defaults to `https://api.github.com`. Create each repository **empty** first: Evengate pushes `main` and `ev/<project>`, then opens a pull request against `main` and records its URL. The token stays in the `Authorization` header and never in the event log; a push URL with embedded credentials is refused, so use an SSH remote or a credential helper. Self-edits keep the local bare remote. Leaving `EVENGATE_GIT_REMOTE` unset preserves the offline flow.
 
 Gate containers run read-only with no network, a read-only project mount, a 1 GiB executable `/tmp`, dropped capabilities, `no-new-privileges`, and the memory/PID/CPU caps above.
 

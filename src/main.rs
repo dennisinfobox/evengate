@@ -1,5 +1,6 @@
 mod event;
 mod executor;
+mod forge;
 mod gate;
 mod knowledge;
 mod llm;
