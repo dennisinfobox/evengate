@@ -49,6 +49,10 @@ pub enum Event {
         /// binary's mandatory set. This is the only gate-set override path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The host's merge commit when the approval verified a merged pull
+        /// request. Absent for offline tasks, whose merge is the project HEAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<String>,
     },
     HumanRejected {
         reviewer: String,

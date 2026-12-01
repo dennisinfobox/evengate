@@ -96,12 +96,26 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
-    InvokeAgent { role: AgentRole, context: Context },
-    RunGate { gate: GateId },
-    RequestHumanReview { artifact: ArtifactRef },
-    OpenPullRequest { branch: String },
+    InvokeAgent {
+        role: AgentRole,
+        context: Context,
+    },
+    RunGate {
+        gate: GateId,
+    },
+    RequestHumanReview {
+        artifact: ArtifactRef,
+    },
+    OpenPullRequest {
+        branch: String,
+    },
     AwaitHuman,
-    Finalize { outcome: Outcome },
+    Finalize {
+        outcome: Outcome,
+        /// The verified host merge commit; absent means read the project HEAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
 }
 
 impl Command {
@@ -188,7 +202,11 @@ pub fn next_command(state: &State) -> Option<Command> {
         }
         Phase::Reviewing => match &state.human_decision {
             None => Some(Command::AwaitHuman),
-            Some(HumanDecision::Approved { reason, .. }) => {
+            Some(HumanDecision::Approved {
+                reason,
+                merge_commit,
+                ..
+            }) => {
                 if !state::all_mandatory_passed(state) {
                     // Approval cannot bypass gates.
                     return Some(review_command());
@@ -201,10 +219,12 @@ pub fn next_command(state: &State) -> Option<Command> {
                 }
                 Some(Command::Finalize {
                     outcome: Outcome::Merged,
+                    commit: merge_commit.clone(),
                 })
             }
             Some(HumanDecision::Rejected { .. }) => Some(Command::Finalize {
                 outcome: Outcome::Rejected,
+                commit: None,
             }),
         },
         Phase::Merged | Phase::Abandoned => None,
@@ -393,6 +413,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         assert!(matches!(
@@ -409,12 +430,14 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: Some("the gate set changed on purpose".into()),
+                merge_commit: None,
             },
         );
         assert_eq!(
             next_command(&approved),
             Some(Command::Finalize {
-                outcome: Outcome::Merged
+                outcome: Outcome::Merged,
+                commit: None,
             })
         );
     }
@@ -517,6 +540,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         assert!(matches!(
@@ -534,12 +558,35 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         assert_eq!(
             next_command(&state),
             Some(Command::Finalize {
-                outcome: Outcome::Merged
+                outcome: Outcome::Merged,
+                commit: None,
+            })
+        );
+    }
+
+    #[test]
+    fn approval_carries_the_host_merge_commit_into_finalize() {
+        let state = with_passes(generated());
+        let state = reduce(state, &Event::PrOpened { url: "u".into() });
+        let state = reduce(
+            state,
+            &Event::HumanApproved {
+                reviewer: "d".into(),
+                reason: None,
+                merge_commit: Some("9f2c".into()),
+            },
+        );
+        assert_eq!(
+            next_command(&state),
+            Some(Command::Finalize {
+                outcome: Outcome::Merged,
+                commit: Some("9f2c".into()),
             })
         );
     }
@@ -553,6 +600,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         let state = reduce(

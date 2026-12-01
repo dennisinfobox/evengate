@@ -52,6 +52,9 @@ pub enum HumanDecision {
         /// gate set than the running binary.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Verified host merge commit for a hosted pull request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<String>,
     },
     Rejected {
         reviewer: String,
@@ -241,13 +244,18 @@ pub fn reduce(mut state: State, event: &Event) -> State {
             *attempts = attempts.saturating_add(1);
             state.gate_results.insert(*gate, result.clone());
         }
-        Event::HumanApproved { reviewer, reason } => {
+        Event::HumanApproved {
+            reviewer,
+            reason,
+            merge_commit,
+        } => {
             if state.phase != Phase::Reviewing {
                 anomaly(&mut state, "human_approved outside reviewing");
             }
             state.human_decision = Some(HumanDecision::Approved {
                 reviewer: reviewer.clone(),
                 reason: reason.clone(),
+                merge_commit: merge_commit.clone(),
             });
         }
         Event::HumanRejected { reviewer, reason } => {
@@ -466,6 +474,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "x".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         assert_eq!(state.anomalies.len(), 1);
@@ -550,6 +559,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: Some("gate set changed on purpose".into()),
+                merge_commit: None,
             },
         );
         assert_eq!(
@@ -557,6 +567,34 @@ mod tests {
             Some(HumanDecision::Approved {
                 reviewer: "d".into(),
                 reason: Some("gate set changed on purpose".into()),
+                merge_commit: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_approval_records_the_host_merge_commit() {
+        let state = passed(generated());
+        let state = reduce(
+            state,
+            &Event::PrOpened {
+                url: "https://github.com/dennis/sum-cli/pull/7".into(),
+            },
+        );
+        let state = reduce(
+            state,
+            &Event::HumanApproved {
+                reviewer: "d".into(),
+                reason: None,
+                merge_commit: Some("9f2c".into()),
+            },
+        );
+        assert_eq!(
+            state.human_decision,
+            Some(HumanDecision::Approved {
+                reviewer: "d".into(),
+                reason: None,
+                merge_commit: Some("9f2c".into()),
             })
         );
     }
@@ -593,6 +631,7 @@ mod tests {
             &Event::HumanApproved {
                 reviewer: "d".into(),
                 reason: None,
+                merge_commit: None,
             },
         );
         let state = reduce(

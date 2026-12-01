@@ -413,6 +413,31 @@ fn promotion_pause_message(state: &State) -> Option<String> {
     Some(message)
 }
 
+/// A hosted pull request must be merged on the host before approval; the
+/// host's merge commit becomes the recorded merge. Offline (bare remote)
+/// tasks keep the project HEAD behavior.
+fn verified_merge(state: &State) -> Result<Option<String>, String> {
+    let Some(url) = &state.pr_url else {
+        return Ok(None);
+    };
+    if url.starts_with("file://") {
+        return Ok(None);
+    }
+    let project = spec::slug(&state.spec.title);
+    let host = forge::config(&project)?.ok_or_else(|| {
+        format!(
+            "pull request {url} is hosted; set EVENGATE_GIT_REMOTE and EVENGATE_GIT_TOKEN \
+             so ev approve can verify the merge"
+        )
+    })?;
+    match forge::merged_commit(&host, url)? {
+        Some(commit) => Ok(Some(commit)),
+        None => Err(format!(
+            "pull request {url} is not merged; merge it on the host and run ev approve again"
+        )),
+    }
+}
+
 fn decide(args: &[String], approve: bool) -> Result<(), String> {
     let usage = if approve {
         "usage: ev approve <task-dir> --reviewer <name> [--reason <text>]"
@@ -460,7 +485,12 @@ fn decide(args: &[String], approve: bool) -> Result<(), String> {
         }
     }
     let event = if approve {
-        Event::HumanApproved { reviewer, reason }
+        let merge_commit = verified_merge(&state)?;
+        Event::HumanApproved {
+            reviewer,
+            reason,
+            merge_commit,
+        }
     } else {
         let reason = reason.ok_or(usage)?;
         Event::HumanRejected { reviewer, reason }
@@ -697,6 +727,15 @@ mod tests {
         let root = env::temp_dir().join(format!("evengate-new-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         root
+    }
+
+    #[test]
+    fn offline_pull_requests_keep_the_project_head_merge() {
+        let state = State {
+            pr_url: Some("file:///tmp/remote.git#ev/demo".into()),
+            ..State::default()
+        };
+        assert_eq!(verified_merge(&state).unwrap(), None);
     }
 
     const SPEC: &str = "# Demo\n\n## Goal\nDo the thing.\n\n## Acceptance\n- it works\n";

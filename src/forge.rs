@@ -151,11 +151,7 @@ pub fn open_pull_request(
     title: &str,
     body: &str,
 ) -> Result<String, String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
+    let agent = agent();
     let url = format!("{}/repos/{}/pulls", host.api_url, host.repo);
     let request = NewPullRequest {
         title,
@@ -194,6 +190,69 @@ pub fn open_pull_request(
         "the pull request endpoint returned {status}: {}",
         snippet(&text)
     ))
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .new_agent()
+}
+
+/// The host's merge commit for `pr_url`, or `None` while the pull request is
+/// not merged (open, closed, or closed unmerged). `ev approve` uses this so a
+/// hosted task records the commit the host actually created, not the local
+/// project HEAD.
+pub fn merged_commit(host: &GitHost, pr_url: &str) -> Result<Option<String>, String> {
+    let number = pull_number(pr_url)?;
+    let agent = agent();
+    let url = format!("{}/repos/{}/pulls/{number}", host.api_url, host.repo);
+    let response = agent
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", host.token))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", "evengate")
+        .call()
+        .map_err(|e| format!("pull request lookup {url} failed: {e}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .into_body()
+        .read_to_string()
+        .map_err(|e| format!("cannot read the pull request response: {e}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "the pull request endpoint returned {status}: {}",
+            snippet(&text)
+        ));
+    }
+    let pull: PullRequestDetail = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "the pull request response is not JSON: {e}: {}",
+            snippet(&text)
+        )
+    })?;
+    if !pull.merged {
+        return Ok(None);
+    }
+    pull.merge_commit_sha
+        .filter(|commit| !commit.is_empty())
+        .map(Some)
+        .ok_or_else(|| "the host reported a merged pull request without a merge commit".to_string())
+}
+
+/// The trailing `/pull/<number>` in a recorded web URL.
+fn pull_number(url: &str) -> Result<&str, String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let path = path.trim_end_matches('/');
+    let mut parts = path.rsplit('/');
+    let number = parts.next().unwrap_or("");
+    let kind = parts.next().unwrap_or("");
+    if kind != "pull" || number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("cannot read the pull request number from `{url}`"));
+    }
+    Ok(number)
 }
 
 fn find_open(host: &GitHost, agent: &ureq::Agent, branch: &str) -> Option<String> {
@@ -252,6 +311,13 @@ struct NewPullRequest<'a> {
 #[derive(Deserialize)]
 struct PullRequest {
     html_url: String,
+}
+
+#[derive(Deserialize)]
+struct PullRequestDetail {
+    merged: bool,
+    #[serde(default)]
+    merge_commit_sha: Option<String>,
 }
 
 #[cfg(test)]
@@ -527,6 +593,63 @@ mod tests {
         assert!(error.contains("401"), "{error}");
         assert!(error.contains("Bad credentials"), "{error}");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn merged_commit_reads_the_host_merge_sha() {
+        let (api_url, handle) = stub_server(vec![(
+            "200 OK",
+            r#"{"merged":true,"merge_commit_sha":"9f2c1a"}"#.to_string(),
+        )]);
+        let commit =
+            merged_commit(&host(api_url), "https://github.com/dennis/sum-cli/pull/7").unwrap();
+        assert_eq!(commit.as_deref(), Some("9f2c1a"));
+        let requests = handle.join().unwrap();
+        assert_eq!(requests, vec!["GET /repos/dennis/sum-cli/pulls/7 HTTP/1.1"]);
+    }
+
+    #[test]
+    fn an_unmerged_pull_request_has_no_merge_commit() {
+        let (api_url, handle) = stub_server(vec![(
+            "200 OK",
+            r#"{"merged":false,"merge_commit_sha":null}"#.to_string(),
+        )]);
+        let commit =
+            merged_commit(&host(api_url), "https://github.com/dennis/sum-cli/pull/7").unwrap();
+        assert_eq!(commit, None);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_merged_pull_request_without_a_sha_is_an_error() {
+        let (api_url, handle) = stub_server(vec![(
+            "200 OK",
+            r#"{"merged":true,"merge_commit_sha":null}"#.to_string(),
+        )]);
+        let error =
+            merged_commit(&host(api_url), "https://github.com/dennis/sum-cli/pull/7").unwrap_err();
+        assert!(error.contains("without a merge commit"), "{error}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn merge_lookup_rejects_a_url_without_a_pull_number() {
+        for url in [
+            "https://github.com/dennis/sum-cli",
+            "https://github.com/dennis/sum-cli/pull/",
+            "https://github.com/dennis/sum-cli/pull/abc",
+            "https://github.com/dennis/sum-cli/pulls/7",
+        ] {
+            assert!(pull_number(url).is_err(), "{url}");
+        }
+        assert_eq!(
+            pull_number("https://github.com/dennis/sum-cli/pull/7/").unwrap(),
+            "7"
+        );
+        assert_eq!(
+            pull_number("https://github.com/dennis/sum-cli/pull/7?diff=split").unwrap(),
+            "7"
+        );
     }
 
     #[test]

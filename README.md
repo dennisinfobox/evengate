@@ -54,7 +54,7 @@ export EVENGATE_GIT_REMOTE='git@github.com:<owner>/{project}.git'
 export EVENGATE_GIT_TOKEN='<token with repo scope>'
 ```
 
-`ev` then pushes and opens a pull request against `main`; merge it on the host, then record the approval with `ev approve`.
+`ev` then pushes and opens a pull request against `main`. Merge it on the host, then run `ev approve`: it verifies the host reports the request merged, records the host's merge commit, and refuses while the request is still open.
 
 `tasks/hello` is the frozen seed-kernel run. It predates the mandatory review gate, so `ev replay tasks/hello` intentionally reports a pre-gate anomaly instead of matching its snapshot (ADR-0015).
 
@@ -62,7 +62,7 @@ Binaries: `ev` (daily use) and `evengate` (scripts, CI), both built from `src/ma
 
 Environment: `EVENGATE_SANDBOX_IMAGE`, `EVENGATE_SANDBOX_TIMEOUT_SECS`, `EVENGATE_SANDBOX_MEMORY` (default `2g`), `EVENGATE_SANDBOX_CPUS` (default `2`), `EVENGATE_SANDBOX_PIDS` (default `256`), `EVENGATE_TEMPLATES`, `EVENGATE_LESSONS_DIR` (default `lessons/`), `EVENGATE_RULES_DIR` (default `rules/`), `EVENGATE_GIT_REMOTE`, `EVENGATE_GIT_TOKEN`, `EVENGATE_GIT_REPO`, `EVENGATE_GIT_API_URL`.
 
-Hosting is opt-in. `EVENGATE_GIT_REMOTE` is a push URL template whose `{project}` becomes the spec-title slug; `EVENGATE_GIT_TOKEN` is the API credential. `EVENGATE_GIT_REPO` (`owner/{project}`) overrides the repository derived from the remote, and `EVENGATE_GIT_API_URL` defaults to `https://api.github.com`. Create each repository **empty** first: Evengate pushes `main` and `ev/<project>`, then opens a pull request against `main` and records its URL. The token stays in the `Authorization` header and never in the event log; a push URL with embedded credentials is refused, so use an SSH remote or a credential helper. Self-edits keep the local bare remote. Leaving `EVENGATE_GIT_REMOTE` unset preserves the offline flow.
+Hosting is opt-in. `EVENGATE_GIT_REMOTE` is a push URL template whose `{project}` becomes the spec-title slug; `EVENGATE_GIT_TOKEN` is the API credential. `EVENGATE_GIT_REPO` (`owner/{project}`) overrides the repository derived from the remote, and `EVENGATE_GIT_API_URL` defaults to `https://api.github.com`. Create each repository **empty** first: Evengate pushes `main` and `ev/<project>`, then opens a pull request against `main` and records its URL. `ev approve` checks the host reports that request merged and records the host's merge commit instead of the local project HEAD; an open request stops approval. The token stays in the `Authorization` header and never in the event log; a push URL with embedded credentials is refused, so use an SSH remote or a credential helper. Self-edits keep the local bare remote. Leaving `EVENGATE_GIT_REMOTE` unset preserves the offline flow.
 
 Gate containers run read-only with no network, a read-only project mount, a 1 GiB executable `/tmp`, dropped capabilities, `no-new-privileges`, and the memory/PID/CPU caps above.
 

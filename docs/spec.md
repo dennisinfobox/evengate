@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.31
+# Evengate — Technical Specification v0.32
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.31:** `ev approve` verifies a hosted pull request is merged before recording the approval, and records the host's `merge_commit_sha`; `Finalize { Merged }` uses that commit instead of the local project HEAD. Offline tasks and self-edits keep the old behavior (§7.1, §7.3, §7.6, §7.10, ADR-0041).
 
 **Changes from v0.30:** hosting is opt-in. `EVENGATE_GIT_REMOTE` (a `{project}` template) makes `OpenPullRequest` push to a real repository and open a GitHub pull request through `api.github.com`, recording its URL; unset keeps the offline bare remote. The token comes from `EVENGATE_GIT_TOKEN` and never enters the log; a push URL that embeds credentials is refused (§7.10, §13.3, ADR-0040).
 
@@ -248,7 +250,7 @@ pub enum Event {
     AgentResponded { role: AgentRole, response: String, tokens: TokenUsage },
     CommandExecuted { cmd: String, exit_code: i32, stdout: String, stderr: String },
     GateEvaluated { gate: GateId, result: GateResult },
-    HumanApproved { reviewer: String, reason: Option<String> },
+    HumanApproved { reviewer: String, reason: Option<String>, merge_commit: Option<String> },
     HumanRejected { reviewer: String, reason: String },
     RevisionRequested { reviewer: String, guidance: Option<String> },
     HumanAbandoned { reviewer: String, reason: String },
@@ -292,7 +294,7 @@ pub enum Command {
     RequestHumanReview { artifact: ArtifactRef },
     OpenPullRequest { branch: String },
     AwaitHuman,
-    Finalize { outcome: Outcome },
+    Finalize { outcome: Outcome, commit: Option<String> },
 }
 ```
 
@@ -394,6 +396,8 @@ For a self-edit the review prompt carries the task spec, the repository path map
 
 `Compiles`, `TestsPass`, `LintsClean`, `FormatClean`, and `ReviewAgent` are the mandatory v0 gates, in that order. `TaskCreated` records that list, so a later gate addition or removal never reinterprets an older task. The review agent runs on the artifact the deterministic gates accepted, records its request and raw response as `Reviewer` events, and maps a withheld approval to `Fail` with the issues as the reason. A rejection stops the run for a human immediately rather than re-asking the same tree; an unusable verdict becomes `NeedsHuman`. Review requires a model: with the offline `TemplateClient` the run stops at this gate with an actionable error and resumes once a model is configured. The executor cannot pass this gate on the reviewer's behalf. From a blocked state the human can `ev revise` (executor re-runs with the verdicts) or `ev abandon`; see §7.3. The verdict's `lessons` are written to `lessons/<task-id>.md` before the gate result is recorded; a revision overwrites the same file.
 
+**Hosted approval.** `ev approve` verifies a hosted pull request through the host API before recording `HumanApproved`: the request must be merged, and its `merge_commit_sha` is stored in the event. `Finalize { Merged }` then records that commit instead of the local `project/` HEAD. A hosted task whose request is still open fails approval without recording anything. Offline tasks keep the project HEAD behavior, and self-edits remain offline (§7.10, ADR-0041).
+
 ### 7.7 `sandbox.rs` — process isolation
 
 - Linux: `bwrap` or `firejail` invoked via `std::process::Command`.
@@ -462,7 +466,7 @@ Hosting is off unless `EVENGATE_GIT_REMOTE` is set. The value is a template: `{p
 
 `EVENGATE_GIT_TOKEN` is the API credential. It is read from the environment and sent only in the `Authorization` header; neither the request nor the header becomes an event, so the token never reaches `events.jsonl`. A push URL that embeds credentials (`https://user:token@host/...`, or any user info on an HTTP(S) URL) is rejected before git runs, because `CommandExecuted` records the command line verbatim. SSH remotes (`git@host:owner/repo.git`) and credential helpers keep the token out of the log.
 
-The client posts the pull-request request (`title`, `head`, `base: main`, `body`) and records the returned `html_url`. A `422` means an open pull request already exists for that head — a retry after an interrupted run — so the open pull request is looked up and its URL reused instead of failing. Any other non-2xx status fails the command with the host's message. Replay never calls this module: the URL is in the log.
+The client posts the pull-request request (`title`, `head`, `base: main`, `body`) and records the returned `html_url`. A `422` means an open pull request already exists for that head — a retry after an interrupted run — so the open pull request is looked up and its URL reused instead of failing. Any other non-2xx status fails the command with the host's message. `merged_commit` later looks up the recorded `/pull/<number>` URL and returns `merge_commit_sha` only when the host reports the request merged; `ev approve` refuses an unmerged request, so the log records the commit the host actually created. Replay never calls this module: the URL is in the log.
 
 ---
 

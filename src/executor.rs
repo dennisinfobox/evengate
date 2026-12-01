@@ -334,7 +334,7 @@ pub fn run(command: &Command, ctx: &ExecCtx) -> Result<Vec<Event>, String> {
         Command::InvokeAgent { role, context } => invoke_agent(*role, context, ctx),
         Command::RunGate { gate } => run_gate(*gate, ctx),
         Command::OpenPullRequest { branch } => open_pull_request(branch, ctx),
-        Command::Finalize { outcome } => finalize(*outcome, ctx),
+        Command::Finalize { outcome, commit } => finalize(*outcome, commit.as_deref(), ctx),
         Command::AwaitHuman | Command::RequestHumanReview { .. } => Ok(Vec::new()),
     }
 }
@@ -1118,15 +1118,24 @@ fn open_pull_request_with(
     Ok(events)
 }
 
-fn finalize(outcome: Outcome, ctx: &ExecCtx) -> Result<Vec<Event>, String> {
+fn finalize(
+    outcome: Outcome,
+    merge_commit: Option<&str>,
+    ctx: &ExecCtx,
+) -> Result<Vec<Event>, String> {
     match outcome {
         Outcome::Merged => {
-            let project = ctx.project_dir();
             let mut events = Vec::new();
-            let head = git_step(&mut events, &project, &["rev-parse", "HEAD"])?;
-            let commit = head.stdout.trim().to_string();
+            let commit = match merge_commit {
+                Some(commit) => commit.to_string(),
+                None => {
+                    let project = ctx.project_dir();
+                    let head = git_step(&mut events, &project, &["rev-parse", "HEAD"])?;
+                    head.stdout.trim().to_string()
+                }
+            };
             if commit.is_empty() {
-                return Err("git rev-parse HEAD produced no commit".into());
+                return Err("the merge commit is empty".into());
             }
             events.push(Event::Merged { commit });
             Ok(events)
@@ -2282,5 +2291,22 @@ mod tests {
         }
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finalize_records_the_verified_merge_commit() {
+        let root = materialize_dir("finalize-merge");
+        let task = root.join("merge");
+        let spec = Spec {
+            title: "Merge".into(),
+            goal: "g".into(),
+            ..Spec::default()
+        };
+        let ctx = ExecCtx::new(&task, &spec).unwrap();
+        let events = finalize(Outcome::Merged, Some("9f2c"), &ctx).unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Merged { commit }] if commit == "9f2c"
+        ));
     }
 }
