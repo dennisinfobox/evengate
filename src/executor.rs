@@ -905,6 +905,7 @@ fn repetition_events(
     let counts = knowledge::count_lessons(lessons_dir)?;
     let rules = knowledge::read_rules(rules_dir, project)?;
     let known = knowledge::rule_lessons(rules.as_deref());
+    let dismissed = knowledge::dismissed_lessons(rules_dir)?;
     Ok(counts
         .into_iter()
         .filter(|(lesson, counted)| {
@@ -912,6 +913,9 @@ fn repetition_events(
                 && !known
                     .iter()
                     .any(|rule| knowledge::lessons_match(rule, lesson))
+                && !dismissed
+                    .iter()
+                    .any(|text| knowledge::lessons_match(text, lesson))
         })
         .map(|(lesson, counted)| Event::LessonRepeated {
             lesson,
@@ -2062,6 +2066,28 @@ mod tests {
             "Keep the usage message consistent and clear.",
         )
         .unwrap();
+        assert!(repetition_events(&lessons, &rules, "hello")
+            .unwrap()
+            .is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn repetition_events_skip_dismissed_lessons() {
+        let root = materialize_dir("dismissed-repetition");
+        let lessons = root.join("lessons");
+        let rules = root.join("rules");
+        fs::create_dir_all(&lessons).unwrap();
+        for name in ["a.md", "b.md", "c.md"] {
+            fs::write(lessons.join(name), "# Lessons\n\n- Keep it small.\n").unwrap();
+        }
+
+        assert_eq!(
+            repetition_events(&lessons, &rules, "hello").unwrap().len(),
+            1
+        );
+        knowledge::append_dismissal(&rules, "Keep it small.").unwrap();
         assert!(repetition_events(&lessons, &rules, "hello")
             .unwrap()
             .is_empty());

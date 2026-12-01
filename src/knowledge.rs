@@ -9,6 +9,10 @@ pub const RECENT_LESSONS: usize = 5;
 /// A lesson seen in this many tasks is proposed for promotion to `rules/`.
 pub const PROMOTION_THRESHOLD: u32 = 3;
 
+/// Reserved file under the rules root that records lessons the owner dismissed.
+/// It is not a project rules file; `read_rules` only reads `<project>.md`.
+const DISMISSED_FILE: &str = ".dismissed.md";
+
 /// Two lessons are "the same" when their content-token Dice coefficient is at
 /// least `MATCH_NUMERATOR / MATCH_DENOMINATOR`. Integer arithmetic keeps the
 /// comparison exact.
@@ -332,6 +336,58 @@ pub fn append_rule(dir: &Path, project: &str, lesson: &str) -> Result<PathBuf, S
     Ok(path)
 }
 
+/// Lessons the owner has dismissed across all tasks. A missing file is an
+/// empty dismissal list.
+pub fn dismissed_lessons(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join(DISMISSED_FILE);
+    match fs::read_to_string(&path) {
+        Ok(body) => Ok(dismissed_from_text(&body)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// Record a lesson as dismissed across all tasks. The task event log still
+/// records the human decision; this file keeps later tasks from proposing the
+/// same advice again. Returns the file path.
+pub fn append_dismissal(dir: &Path, lesson: &str) -> Result<PathBuf, String> {
+    let lesson = clean_text(lesson);
+    if lesson.is_empty() {
+        return Err("cannot dismiss an empty lesson".into());
+    }
+    let path = dir.join(DISMISSED_FILE);
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    if dismissed_from_text(&existing)
+        .iter()
+        .any(|dismissed| lessons_match(dismissed, &lesson))
+    {
+        return Ok(path);
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create rules directory {}: {e}", dir.display()))?;
+    let mut body = existing;
+    if body.is_empty() {
+        body.push_str("# Dismissed lessons\n\n");
+    } else if !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&format!("- {lesson}\n"));
+    fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn dismissed_from_text(body: &str) -> Vec<String> {
+    body.lines()
+        .filter_map(lesson_bullet)
+        .map(clean_text)
+        .filter(|lesson| !lesson.is_empty())
+        .collect()
+}
+
 /// Prompt section for the executor. Empty when there is no knowledge yet.
 pub fn prompt_section(lessons: &[Lesson]) -> String {
     if lessons.is_empty() {
@@ -577,6 +633,29 @@ mod tests {
         let body = fs::read_to_string(&path).unwrap();
         assert_eq!(body.matches("dependencies").count(), 1);
         assert!(body.ends_with("- Keep dependencies minimal.\n"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dismissals_are_persisted_and_deduped() {
+        let dir = temp_dir("dismissals");
+        assert!(dismissed_lessons(&dir).unwrap().is_empty());
+
+        let path = append_dismissal(&dir, "Keep it small.").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# Dismissed lessons\n\n- Keep it small.\n"
+        );
+
+        append_dismissal(&dir, "keep it  SMALL.").unwrap();
+        assert_eq!(
+            dismissed_lessons(&dir).unwrap(),
+            vec!["Keep it small.".to_string()]
+        );
+
+        append_dismissal(&dir, "No unsafe code.").unwrap();
+        assert_eq!(dismissed_lessons(&dir).unwrap().len(), 2);
 
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -10,7 +10,7 @@ Status: month 2 closed — the spec's open questions are settled; self-edit task
 
 | File | Purpose |
 |---|---|
-| [`docs/spec.md`](docs/spec.md) | Authoritative design, v0.29 |
+| [`docs/spec.md`](docs/spec.md) | Authoritative design, v0.30 |
 | [`docs/STATUS.md`](docs/STATUS.md) | Current phase, next step, blockers |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decision log with rationale |
 | [`AGENTS.md`](AGENTS.md) | Rules for agents and contributors |
@@ -69,7 +69,7 @@ The review agent also returns 3–5 lessons. The executor writes them to `lesson
 
 Project-wide rules live in `rules/<project>.md`, where `<project>` is the spec title slug. They join both the executor and the reviewer prompt on every invocation; a missing or blank file adds nothing, and an unreadable file fails the run.
 
-After each review the executor groups similar lessons across `lessons/*.md` — stemmed content tokens with a Dice coefficient of at least 3/5, and no disagreement on negation. A group seen in three task files pauses the task before its PR: `ev promote` appends its representative wording to `rules/<project>.md` and continues; `ev dismiss` declines for that task. Dismissal is task-scoped, so a later task may propose the same unpromoted lesson again. Promotion stays a human decision; lexical matching can propose a near-miss, never apply one.
+After each review the executor groups similar lessons across `lessons/*.md` — stemmed content tokens with a Dice coefficient of at least 3/5, and no disagreement on negation. A group seen in three task files pauses the task before its PR: `ev promote` appends its representative wording to `rules/<project>.md` and continues; `ev dismiss` records the decision and appends the lesson to the reserved `rules/.dismissed.md`, so later tasks do not propose it again. Remove the bullet to make the lesson eligible again. Promotion stays a human decision; lexical matching can propose a near-miss, never apply one. `ev approve`, `ev reject`, and `ev revise` list the pending lessons and the commands to resolve them when a task is paused for promotion.
 
 `project/` and `lessons/` are derived state. `ev materialize <task-dir>` rebuilds both from `events.jsonl` without a model or network: the last executor manifest becomes `project/`, and the last usable reviewer verdict becomes the lesson file. `state.json` is untouched. Only recorded files are recreated, so a local `.git` or `target/` inside `project/` is dropped; the bare remote under `artifacts/` is not.
 

@@ -1,19 +1,22 @@
 # Status
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
-**Phase:** Month 3+ comfort — `LiveClient` can set reasoning effort. `EVENGATE_LLM_REASONING_EFFORT` is passed through as the OpenAI-compatible `reasoning_effort` field on every request; `none` disables thinking on DeepSeek, and blank or unset omits the field. Spec is v0.29.
+**Phase:** Month 3+ comfort — dismissals are global. `ev dismiss` appends to the reserved `rules/.dismissed.md`; repetition counting skips matching lessons; `ev approve`, `ev reject`, and `ev revise` list pending promotions. Spec is v0.30.
 
 **Done since last handoff:**
-- `LiveClient` reads `EVENGATE_LLM_REASONING_EFFORT`, trims it, treats blank as unset, and sends `reasoning_effort` only when configured. Existing providers and recorded replay see no change.
-- The field changes sampling behavior, not the prompt: `prompt_hash` is unchanged, and the raw response plus token usage remain in `AgentResponded`.
-- Tests cover the wire body with `reasoning_effort: none` and its absence when unset. `cargo check --locked`, `cargo test --locked` (268 passed), `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
-- Docs: spec v0.29 (§7.5), README live-mode env list, ADR-0038.
+- `rules/.dismissed.md` records lessons the owner dismissed. `ev dismiss` writes the representative text there before recording `LessonDismissed`, and `repetition_events` filters any counted lesson matching a dismissed bullet. Removing a bullet re-enables the proposal.
+- The DeepSeek smoke task's five generic lessons were seeded into the ledger, so later tasks do not pause on them.
+- `ev approve`, `ev reject`, and `ev revise` now name the pending lessons and the commands to resolve them when a task is paused for promotion, instead of only reporting the phase.
+- Tests: 274 passed; `cargo check --locked`, `cargo test --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
+- Docs: spec v0.30 (§7.8), README, ADR-0039.
+- `tasks/deepseek-smoke` is in `reviewing`; its PR is open and its evidence is untracked until the owner approves.
 
 **In flight:** nothing.
 
 **Next:**
-1. Owner decision: choose the next milestone or slice.
+1. Approve `tasks/deepseek-smoke` and commit its evidence (`tasks/deepseek-smoke/`, `lessons/deepseek-smoke.md`).
+2. Owner decision: choose the next milestone or slice.
 
 **Blockers:** none.
 

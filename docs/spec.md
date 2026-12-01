@@ -1,6 +1,8 @@
-# Evengate — Technical Specification v0.29
+# Evengate — Technical Specification v0.30
 
 > A deterministic, Rust-native software factory that builds and improves itself under human oversight, and later produces pet projects in a familiar way.
+
+**Changes from v0.29:** a dismissed lesson is recorded in the reserved `rules/.dismissed.md`, so later tasks do not propose it again; removing the bullet re-enables it. `ev approve`, `ev reject`, and `ev revise` name the pending promotions instead of only reporting the phase (§7.8, ADR-0039).
 
 **Changes from v0.28:** `LiveClient` reads `EVENGATE_LLM_REASONING_EFFORT` and sends it as the OpenAI-compatible `reasoning_effort` field when set; blank or unset omits the field, so provider defaults are unchanged (§7.5, ADR-0038).
 
@@ -416,6 +418,7 @@ Knowledge is **structured, versioned, and fed back into prompts**. Not a vector 
 | `adr/<n>-<slug>.md` | Human or ReviewAgent | All future tasks in the project |
 | `lessons/<task-id>.md` | ReviewAgent verdict, written by executor | Prompt assembly for similar tasks |
 | `rules/<project>.md` | Human, or promoted from lessons | Every task in the project |
+| `rules/.dismissed.md` | Human dismissal via `ev dismiss` | Promotion counting (suppresses matching lessons) |
 | `codebase-map.md` | Regenerated periodically | Planning agent |
 | `patterns/<name>.md` | Promoted from repeated successes | Template selection |
 
@@ -427,14 +430,14 @@ Knowledge is **structured, versioned, and fed back into prompts**. Not a vector 
 
 The prompt states that the current spec and constraints win over inherited lessons. Rules and lessons are read during prompt assembly, never cached in `State`, so a human edit applies to the next invocation. The same `# Project rules` section is given to the review agent, so a project rule is checked as well as prompted. The review agent also receives the same five most recent lesson files, with an instruction to copy a still-applicable lesson's text exactly instead of rewording it; repetition is therefore observable to the critic, not only to the executor. The raw reviewer response recorded in `AgentResponded` is the event-log source for a lesson file, so `ev replay` remains a pure fold and `ev materialize` can rebuild the file. `codebase-map.md` joins the prompt once a planner consumes it; the lessons path is the v0 feedback loop.
 
-**Promotion path:** after a review writes a lesson file, the executor groups lessons across `lessons/*.md`. Two bullets are the same lesson when their content-token sets reach a Dice coefficient of 3/5 after lowercasing, dropping stopwords and advice framing, and folding simple plurals; a negation on one side and not the other blocks the match. A group counts once per task file, not once per bullet. Its representative is the exact spelling found in the most files, ties broken by canonical key. The executor records a `LessonRepeated { lesson, text, count }` event for every group seen in at least three files that is not already covered by a bullet in `rules/<project>.md`; a promoted paraphrase also suppresses re-proposal. Matching is lexical, so a near-miss is proposed for human review, never auto-promoted.
+- **Promotion path:** after a review writes a lesson file, the executor groups lessons across `lessons/*.md`. Two bullets are the same lesson when their content-token sets reach a Dice coefficient of 3/5 after lowercasing, dropping stopwords and advice framing, and folding simple plurals; a negation on one side and not the other blocks the match. A group counts once per task file, not once per bullet. Its representative is the exact spelling found in the most files, ties broken by canonical key. The executor records a `LessonRepeated { lesson, text, count }` event for every group seen in at least three files that is not already covered by a bullet in `rules/<project>.md` or in the reserved `rules/.dismissed.md`; a promoted paraphrase also suppresses re-proposal. Matching is lexical, so a near-miss is proposed for human review, never auto-promoted.
 
 Once every mandatory gate passes, `machine.rs` pauses before `OpenPullRequest` and emits `Command::RequestHumanReview` with artifact kind `promotion` and the proposal in `detail`. The human decides:
 
 - `ev promote <task-dir> --reviewer <name> [--lesson <text>]` appends the lesson to `rules/<project>.md` and records `LessonPromoted`;
-- `ev dismiss <task-dir> --reviewer <name> [--lesson <text>]` records `LessonDismissed` and changes no file.
+- `ev dismiss <task-dir> --reviewer <name> [--lesson <text>]` records `LessonDismissed` and appends the lesson to the reserved `rules/.dismissed.md`.
 
-One lesson is decided per invocation, in canonical key order; the task then asks for the next decision or continues to the PR. Dismissal is recorded in that task's log only: because per-task logs are independent (ADR-0005), the next task proposes the lesson again unless it is promoted. Promotion is always a human decision.
+One lesson is decided per invocation, in canonical key order; the task then asks for the next decision or continues to the PR. A dismissal is recorded in the task's log and in `rules/.dismissed.md`; the executor skips any counted lesson that matches a dismissed bullet, so later tasks do not propose it until the bullet is removed. The file is knowledge, not state, and `read_rules` never treats it as a project rules file. Promotion is always a human decision. When a task is paused for promotion, `ev approve`, `ev reject`, and `ev revise` name the pending lessons and the commands to resolve them.
 
 This is Evengate's real moat. A vector index can be added later without changing the artifact schema.
 

@@ -389,6 +389,29 @@ fn materialize(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A task paused before its PR because repeated lessons still need a decision.
+/// Used by `approve`, `reject`, and `revise` so the error names the actual
+/// pending lessons instead of only reporting the phase.
+fn promotion_pause_message(state: &State) -> Option<String> {
+    if state.phase != Phase::Verifying || !state::all_mandatory_passed(state) {
+        return None;
+    }
+    let pending = machine::pending_promotions(state);
+    if pending.is_empty() {
+        return None;
+    }
+    let mut message = String::from(
+        "task is paused for a promotion decision; decide each pending lesson with `ev promote` or `ev dismiss`:\n",
+    );
+    for (_, repeated) in pending {
+        message.push_str(&format!(
+            "  - \"{}\" (repeated {} times)\n",
+            repeated.text, repeated.count
+        ));
+    }
+    Some(message)
+}
+
 fn decide(args: &[String], approve: bool) -> Result<(), String> {
     let usage = if approve {
         "usage: ev approve <task-dir> --reviewer <name> [--reason <text>]"
@@ -407,6 +430,9 @@ fn decide(args: &[String], approve: bool) -> Result<(), String> {
         return Err(format!("no events in {}", task_dir.display()));
     }
     let mut state = fold(&events);
+    if let Some(message) = promotion_pause_message(&state) {
+        return Err(message);
+    }
     if state.phase != Phase::Reviewing {
         return Err(format!(
             "task is in phase {}, not awaiting review",
@@ -456,13 +482,8 @@ fn revise(args: &[String]) -> Result<(), String> {
         return Err(format!("no events in {}", task_dir.display()));
     }
     let state = fold(&events);
-    if state.phase == Phase::Verifying
-        && state::all_mandatory_passed(&state)
-        && !machine::pending_promotions(&state).is_empty()
-    {
-        return Err(
-            "task is paused for a promotion decision; use `ev promote` or `ev dismiss`".into(),
-        );
+    if let Some(message) = promotion_pause_message(&state) {
+        return Err(message);
     }
     let blocked = state.phase == Phase::Verifying
         && matches!(
@@ -552,6 +573,9 @@ fn promotion_decision(args: &[String], promote: bool) -> Result<(), String> {
             &repeated.text,
         )?;
         println!("ev: promoted to {}", path.display());
+    } else {
+        let path = knowledge::append_dismissal(&executor::rules_root(), &repeated.text)?;
+        println!("ev: dismissed in {}", path.display());
     }
     let event = if promote {
         Event::LessonPromoted {
@@ -675,6 +699,36 @@ mod tests {
     }
 
     const SPEC: &str = "# Demo\n\n## Goal\nDo the thing.\n\n## Acceptance\n- it works\n";
+
+    #[test]
+    fn promotion_pause_names_the_pending_lessons() {
+        let mut state = State {
+            phase: Phase::Verifying,
+            task_created: true,
+            ..State::default()
+        };
+        for gate in crate::gate::MANDATORY_V0 {
+            state.gate_results.insert(gate, GateResult::Pass);
+        }
+        state.repeated_lessons.insert(
+            "keep it small.".into(),
+            RepeatedLesson {
+                text: "Keep it small.".into(),
+                count: 3,
+            },
+        );
+
+        let message = promotion_pause_message(&state).unwrap();
+        assert!(message.contains("Keep it small."), "{message}");
+        assert!(message.contains("repeated 3 times"), "{message}");
+        assert!(message.contains("ev dismiss"), "{message}");
+
+        state.promotion_decisions.insert(
+            "keep it small.".into(),
+            crate::state::PromotionDecision::Dismissed,
+        );
+        assert!(promotion_pause_message(&state).is_none());
+    }
 
     #[test]
     fn create_task_writes_the_spec_under_the_title_slug() {
