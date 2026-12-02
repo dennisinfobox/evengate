@@ -1,0 +1,3 @@
+- Return one compact JSON object. File-name keys are literal paths only: `Cargo.toml`, `Cargo.lock`, `.gitignore`, `src/main.rs`. Never put escape sequences, whitespace, or newlines inside a key.
+- Escape every backslash inside file contents as `\\`.
+- Include every file the project needs on every reply: `Cargo.toml`, `Cargo.lock`, `.gitignore`, and every `src/*.rs` file.

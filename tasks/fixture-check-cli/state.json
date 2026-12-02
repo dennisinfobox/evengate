@@ -1,0 +1,93 @@
+{
+  "phase": "abandoned",
+  "task_created": true,
+  "spec": {
+    "title": "Fixture Check CLI",
+    "goal": "Build a Rust CLI `fixture-check` that validates one gridder 1-minute market-data fixture in NDJSON: kline and funding events. It prints a deterministic one-line report on success and the first error with its line number on failure.",
+    "acceptance": [
+      "`fixture-check <path>` exits 0 on a valid fixture and prints `OK klines=<n> funding=<n> first=<ts> last=<ts>`, where first and last are kline timestamps.",
+      "Exits 1 on the first invalid line and prints `line <n>: <reason>`; it never panics.",
+      "Exits 2 on a wrong argument count or an unreadable file.",
+      "Rejects: malformed JSON; a non-object line; missing `type`; unknown `type`; missing required field; wrong field type; non-finite number; kline `ts` not a non-negative integer; kline timestamps not strictly increasing by exactly 60000 ms; duplicate kline `ts`; `low <= 0`; `low > min(open, close)`; `high < max(open, close)`; `volume < 0`; funding `ts` not strictly increasing; duplicate funding `ts`; funding `rate` non-finite.",
+      "At least one kline is required; funding may be absent.",
+      "Unknown fields are ignored; nested objects and arrays are outside the input shape and may be rejected.",
+      "Validation is a pure function over `&str`; tests call it with inline strings and touch no files.",
+      "`cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` pass.",
+      "Manual acceptance after the PR: the built binary prints `OK` with 1440 klines and 3 funding events on `gridder/fixtures/btcusdt-2026-10-15.ndjson`."
+    ],
+    "constraints": [
+      "Rust only, no external crates.",
+      "Start from `templates/bin`; rename the crate `fixture-check`.",
+      "Read-only: never rewrite the fixture.",
+      "Deterministic output: no timestamps, paths, or hash-map iteration in the report.",
+      "The input is flat JSON: the downloader emits no nested values and no escaped strings. Numbers may be plain decimals or exponent notation."
+    ],
+    "non_goals": [
+      "Downloading, repairing, or generating fixtures.",
+      "Schema inference, other symbols, or other timeframes.",
+      "Validating OHLC against trades, volume, or funding economics.",
+      "A general-purpose JSON parser."
+    ],
+    "template": "bin",
+    "context": [],
+    "open_questions": []
+  },
+  "gates": [
+    "compiles",
+    "tests_pass",
+    "lints_clean",
+    "format_clean",
+    "review_agent"
+  ],
+  "artifacts": [
+    {
+      "path": "project",
+      "kind": "tree"
+    }
+  ],
+  "gate_results": {
+    "compiles": {
+      "result": "pass"
+    },
+    "tests_pass": {
+      "result": "pass"
+    },
+    "lints_clean": {
+      "result": "pass"
+    },
+    "format_clean": {
+      "result": "pass"
+    },
+    "review_agent": {
+      "result": "fail",
+      "reason": "review agent: The `.gitignore` file is emitted under the key `gitignore` instead of the literal path `.gitignore`, which violates the project rule that keys are literal paths starting with a path character; a file named `gitignore` will be created and `/target` will not be ignored.; `ts` is parsed as `i64` but the field is documented/validated as a non-negative integer; values larger than `i64::MAX` (e.g. a valid-looking `ts` like `18446744073709551615`) are rejected as \"not an integer\" rather than producing a clear deterministic error. This is acceptable only if the spec allows it; the spec says \"non-negative integer\" without an i64 bound, so oversized timestamps should be handled explicitly (e.g. parse as u128/i128 with a defined overflow reason) rather than silently misclassified.; `parse_number` accepts malformed numerics such as `1.`, `1e`, `-`, and `+` is not handled; `1.` and `1e` will be passed to `parse::<f64>()` which may accept `1.` but rejects `1e`. The parser does not enforce digit presence after `.` and exponent, so some malformed JSON numbers pass through to the numeric validator and produce misleading reasons (e.g. \"field X is not a number\" instead of a JSON-level malformed error). This weakens the \"malformed JSON\" acceptance criterion.; `parse_kline` treats `open`, `close`, `low`, `high`, `volume` via `field_finite`, but duplicate JSON object keys are rejected with reason \"duplicate object key\" which is not one of the spec reasons; this is a reasonable extra but means a fixture with a repeated field yields a non-spec reason. More importantly, the spec does not list \"duplicate object key\" as a rejection category, and a real downloader emitting duplicate fields would fail with an unexpected message. Consider ignoring later duplicate keys per JSON-last-wins instead.; Kline timestamp checks use `k.ts - prev` which can overflow for extreme `i64` values (e.g. prev = `i64::MIN`-ish, ts = `i64::MAX`), causing a panic in debug builds and violating the \"never panics\" criterion. Use `checked_sub` / compare with `k.ts.checked_sub(prev) != Some(60_000)` to guarantee no panic.; The success message on error uses `println!` (line `println!(\"{err}\")`) while usage/read errors use `eprintln!`; acceptance says \"prints `line <n>: <reason>`\" without specifying stream, but consistency with the success report on stdout is fine. However the reason strings for several required rejections differ from the spec wording, e.g. `kline ts gap is not 60000` vs the spec's \"strictly increasing by exactly 60000 ms\", and `low above min(open, close)` vs \"low > min(open, close)\". These are acceptable only because the report format requires deterministic reasons, but the mismatch should be documented or the reasons aligned with the spec.; The line counter skips blank lines via `continue` without consuming a line number check, so blank lines inside a fixture are silently tolerated. The spec does not say blank lines are allowed; a malformed fixture with interspersed blank lines would still report OK. Consider rejecting empty/non-whitespace lines or documenting this tolerance.; `find_field` returns the first matching key, so with duplicate keys already rejected this is fine, but `bool_field_rejected`, `nested_rejected`, and `valid_unknown_fields_ignored` tests exercise paths whose reasons (`field volume is not a number`, `nested values are not supported`) are not among the spec's exact reasons; ensure the human owner accepts these deterministic messages.; The manual acceptance requires 1440 klines and 3 funding on `gridder/fixtures/btcusdt-2026-10-15.ndjson`; nothing in the repo provides that fixture and there is no CLI integration test asserting the binary output. Add a test (or note) that the exact report format from `main` matches `validate` and that `Main` handles the fixture path only if present, so acceptance is verifiable.; `parse_int` rejects exponent notation like `6e4` for `ts`; the spec says \"Numbers may be plain decimals or exponent notation\", which applies to the fixture's numeric tokens generally. A kline `ts` emitted as `6e4` would be rejected with \"not an integer\" even though it is an integer value. Either accept integral exponent forms for `ts` (parse as f64 then check integrality and range) or document that `ts` must be plain decimal."
+    }
+  },
+  "gate_attempts": {
+    "compiles": 1,
+    "tests_pass": 1,
+    "lints_clean": 1,
+    "format_clean": 1,
+    "review_agent": 1
+  },
+  "revisions": 2,
+  "revision_failures": {
+    "lints_clean": {
+      "result": "fail",
+      "reason": "cargo clippy: error: field `0` is never read"
+    }
+  },
+  "revision_guidance": "cargo clippy fails at src/validate.rs:204: field 0 of Value::Bool(bool) is never read. Remove the payload (use a unit variant) or make the parser reject bool values, then return the complete manifest; keep clippy -D warnings clean.",
+  "token_spend": {
+    "input": 22660,
+    "output": 21280
+  },
+  "human_decision": null,
+  "agent_invocations": 4,
+  "agent_responses": 4,
+  "pr_url": null,
+  "merged_commit": null,
+  "abandoned_reason": "review agent rejected the artifact (.gitignore key lost its dot, ts parsed as i64); revision limit reached",
+  "last_tick": null,
+  "anomalies": []
+}

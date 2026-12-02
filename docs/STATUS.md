@@ -2,21 +2,17 @@
 
 Last updated: 2026-12-02
 
-**Phase:** v1 hosting — approval is tied to the host. `ev approve` verifies a hosted pull request is merged and records the host's merge commit; offline tasks keep the project HEAD. Spec is v0.32.
+**Phase:** frozen. The fixture-validator experiment produced no merged tool (five attempts, zero pull requests), so the owner froze Evengate as a research prototype on 2026-12-02. No further feature work.
 
 **Done since last handoff:**
-- `ev approve` on a task whose `PrOpened` URL is not `file://` queries the host: an open or unmerged request is refused without recording anything, and a merged one stores `merge_commit_sha` in `HumanApproved`.
-- `HumanApproved { merge_commit }` flows through `HumanDecision::Approved` to `Finalize { commit }`, so `Merged` records the host commit instead of the local `project/` HEAD. Offline bare-remote tasks are unchanged.
-- `src/forge.rs` gains `merged_commit` and pull-number parsing; `src/main.rs` gains `verified_merge`.
-- Tests: new coverage for merge lookup, state reduction, policy, finalize, and the offline guard. `cargo check --locked`, `cargo test --locked`, `cargo clippy --locked -- -D warnings`, and `cargo fmt --check` pass.
-- Docs: spec v0.32 (§7.1, §7.3, §7.6, §7.10), README, ADR-0041.
+- Ran the owner's fixture-validator spec five times with the live DeepSeek client; every attempt ended `abandoned`.
+- The fifth attempt passed `cargo check`, `cargo test`, `cargo clippy -- -D warnings`, and `cargo fmt --check`; the review agent blocked it on missing duplicate-ts and CLI exit-code tests and one shared gap/duplicate reason.
+- Committed the run logs under `tasks/` and the project rules under `rules/` as the experiment record. The working artifact from the last gate-clean manifest sits in `tasks/fixture-validator-r3/project/` (git-ignored, on disk).
 
 **In flight:** nothing.
 
-**Next:**
-1. Owner decision: create an empty private repository and a token, export `EVENGATE_GIT_REMOTE`/`EVENGATE_GIT_TOKEN`, and run one generated task end-to-end to prove the hosted flow.
-2. Owner decision: choose the next milestone (v1 scope is still undefined beyond hosting).
+**Next:** none. Reopen only if a software-factory need returns; start from the retrospective in the owner's center repository (`archive/evengate.md`).
 
 **Blockers:** none.
 
-**Open questions:** none in §13. New design questions get new numbers per the §13 preamble.
+**Open questions:** manifest path validation (a key with a control character wipes `project/`), atomic manifest apply, revision budget as policy, and a human override for a reviewer rejection.

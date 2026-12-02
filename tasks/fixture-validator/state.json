@@ -1,0 +1,70 @@
+{
+  "phase": "abandoned",
+  "task_created": true,
+  "spec": {
+    "title": "Fixture Validator",
+    "goal": "Build a Rust CLI `fixture-check` that validates one gridder 1-minute market-data fixture in NDJSON: kline and funding events. It prints a deterministic one-line report on success and the first error with its line number on failure.",
+    "acceptance": [
+      "`fixture-check <path>` exits 0 on a valid fixture and prints `OK klines=<n> funding=<n> first=<ts> last=<ts>`, where first and last are kline timestamps.",
+      "Exits 1 on the first invalid line and prints `line <n>: <reason>`; it never panics.",
+      "Exits 2 on a wrong argument count or an unreadable file.",
+      "Rejects: malformed JSON; a non-object line; missing `type`; unknown `type`; missing required field; wrong field type; non-finite number; kline `ts` not a non-negative integer; kline timestamps not strictly increasing by exactly 60000 ms; duplicate kline `ts`; `low <= 0`; `low > min(open, close)`; `high < max(open, close)`; `volume < 0`; funding `ts` not strictly increasing; duplicate funding `ts`; funding `rate` non-finite.",
+      "At least one kline is required; funding may be absent.",
+      "Unknown fields are ignored; nested objects and arrays are outside the input shape and may be rejected.",
+      "Validation is a pure function over `&str`; tests call it with inline strings and touch no files.",
+      "`cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` pass.",
+      "Manual acceptance after the PR: the built binary prints `OK` with 1440 klines and 3 funding events on `gridder/fixtures/btcusdt-2026-10-15.ndjson`."
+    ],
+    "constraints": [
+      "Rust only, no external crates.",
+      "Start from `templates/bin`; rename the crate `fixture-check`.",
+      "Read-only: never rewrite the fixture.",
+      "Deterministic output: no timestamps, paths, or hash-map iteration in the report.",
+      "The input is flat JSON: the downloader emits no nested values and no escaped strings. Numbers may be plain decimals or exponent notation."
+    ],
+    "non_goals": [
+      "Downloading, repairing, or generating fixtures.",
+      "Schema inference, other symbols, or other timeframes.",
+      "Validating OHLC against trades, volume, or funding economics.",
+      "A general-purpose JSON parser."
+    ],
+    "template": "bin",
+    "context": [],
+    "open_questions": []
+  },
+  "gates": [
+    "compiles",
+    "tests_pass",
+    "lints_clean",
+    "format_clean",
+    "review_agent"
+  ],
+  "artifacts": [
+    {
+      "path": "project",
+      "kind": "tree"
+    }
+  ],
+  "gate_results": {},
+  "gate_attempts": {},
+  "revisions": 2,
+  "revision_failures": {
+    "compiles": {
+      "result": "fail",
+      "reason": "cargo check: error: could not find `Cargo.toml` in `/work` or any parent directory"
+    }
+  },
+  "revision_guidance": "Your previous revision returned only src/validate.rs, so the project lost Cargo.toml, Cargo.lock, src/main.rs and src/json.rs and cargo check cannot run. Return the COMPLETE project manifest: every file the project needs (Cargo.toml, Cargo.lock, .gitignore, src/main.rs, src/json.rs, src/validate.rs), with the validate.rs format! fix applied.",
+  "token_spend": {
+    "input": 8784,
+    "output": 12357
+  },
+  "human_decision": null,
+  "agent_invocations": 2,
+  "agent_responses": 2,
+  "pr_url": null,
+  "merged_commit": null,
+  "abandoned_reason": "revision limit reached: first revision returned only src/validate.rs and dropped the project manifest; second revision returned invalid JSON escapes",
+  "last_tick": null,
+  "anomalies": []
+}

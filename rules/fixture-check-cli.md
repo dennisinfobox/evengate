@@ -1,0 +1,6 @@
+- Return one compact JSON object. File-name keys are literal paths only: `Cargo.toml`, `Cargo.lock`, `.gitignore`, `src/main.rs`, `src/validate.rs`. Never put escape sequences, whitespace, or newlines inside a key; a key starts with a path character, not with `\n`.
+- Escape every backslash inside file contents as `\\`.
+- Include every file the project needs on every reply: `Cargo.toml`, `Cargo.lock`, `.gitignore`, and every `src/*.rs` file.
+- `cargo clippy --locked -- -D warnings` must pass: every struct field, method, and function must be read or called; no dead code. Do not keep OHLC fields in a struct unless the report reads them.
+- End each source file with exactly one closing brace for its last block; never emit a duplicated `}}`.
+- The report must be exactly `OK klines=<n> funding=<n> first=<ts> last=<ts>` on success, and `line <n>: <reason>` for the first invalid line.

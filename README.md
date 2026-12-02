@@ -4,7 +4,7 @@ A deterministic, Rust-native software factory that builds and improves itself un
 
 **Evengate** = *event* + *gate*: all state is derived from an append-only event log, and nothing moves without passing a gate.
 
-Status: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort has `ev new`, a pending-task queue, and opt-in hosting that opens a real pull request. See `docs/STATUS.md`.
+Status: frozen 2026-12-02 — the fixture-validator experiment produced no merged tool, so development stopped and the code stays as a reference (see `docs/STATUS.md`). Before the freeze: month 2 closed — the spec's open questions are settled; self-edit tasks record a base tree, return partial edits (including deletions), run Evengate's own gates on the copy, and open a PR whose diff contains only the change. Month 3 comfort has `ev new`, a pending-task queue, and opt-in hosting that opens a real pull request.
 
 ## Documentation
 

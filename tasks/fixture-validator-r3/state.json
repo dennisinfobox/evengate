@@ -1,0 +1,70 @@
+{
+  "phase": "abandoned",
+  "task_created": true,
+  "spec": {
+    "title": "Fixture Validator R3",
+    "goal": "Build a Rust CLI `fixture-check` that validates one gridder 1-minute market-data fixture in NDJSON: kline and funding events. It prints a deterministic one-line report on success and the first error with its line number on failure.",
+    "acceptance": [
+      "`fixture-check <path>` exits 0 on a valid fixture and prints `OK klines=<n> funding=<n> first=<ts> last=<ts>`, where first and last are kline timestamps.",
+      "Exits 1 on the first invalid line and prints `line <n>: <reason>`; it never panics.",
+      "Exits 2 on a wrong argument count or an unreadable file.",
+      "Rejects: malformed JSON; a non-object line; missing `type`; unknown `type`; missing required field; wrong field type; non-finite number; kline `ts` not a non-negative integer; kline timestamps not strictly increasing by exactly 60000 ms; duplicate kline `ts`; `low <= 0`; `low > min(open, close)`; `high < max(open, close)`; `volume < 0`; funding `ts` not strictly increasing; duplicate funding `ts`; funding `rate` non-finite.",
+      "At least one kline is required; funding may be absent.",
+      "Unknown fields are ignored; nested objects and arrays are outside the input shape and may be rejected.",
+      "Validation is a pure function over `&str`; tests call it with inline strings and touch no files.",
+      "`cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` pass.",
+      "Manual acceptance after the PR: the built binary prints `OK` with 1440 klines and 3 funding events on `gridder/fixtures/btcusdt-2026-10-15.ndjson`."
+    ],
+    "constraints": [
+      "Rust only, no external crates.",
+      "Start from `templates/bin`; rename the crate `fixture-check`.",
+      "Read-only: never rewrite the fixture.",
+      "Deterministic output: no timestamps, paths, or hash-map iteration in the report.",
+      "The input is flat JSON: the downloader emits no nested values and no escaped strings. Numbers may be plain decimals or exponent notation."
+    ],
+    "non_goals": [
+      "Downloading, repairing, or generating fixtures.",
+      "Schema inference, other symbols, or other timeframes.",
+      "Validating OHLC against trades, volume, or funding economics.",
+      "A general-purpose JSON parser."
+    ],
+    "template": "bin",
+    "context": [],
+    "open_questions": []
+  },
+  "gates": [
+    "compiles",
+    "tests_pass",
+    "lints_clean",
+    "format_clean",
+    "review_agent"
+  ],
+  "artifacts": [
+    {
+      "path": "project",
+      "kind": "tree"
+    }
+  ],
+  "gate_results": {},
+  "gate_attempts": {},
+  "revisions": 2,
+  "revision_failures": {
+    "review_agent": {
+      "result": "fail",
+      "reason": "review agent: Missing coverage for the acceptance bullet 'duplicate funding ts' as distinct from 'not strictly increasing' — test `funding_not_increasing` only reuses F0, which is the same value, so the duplicate case never gets an explicit assertion; add a dedicated duplicate-ts test.; Missing CLI test coverage: no test exercises `main.rs` arg-count exit 2 or unreadable-file exit 2, and no integration test asserts the exact `OK ...` line from the binary. The spec requires implementing and testing wrong arg count and unreadable file exit codes.; The `kline ts not increasing by 60000` reason is reused for both gaps and duplicates; the spec lists them as separate rejection bullets and a reader cannot distinguish gap vs duplicate from the message. Consider distinct reasons.; `field_uint` converts f64 to u64 after `*n > u64::MAX as f64` check; `u64::MAX as f64` rounds, so values in (u64::MAX as f64 - 1, u64::MAX as f64] may be accepted as u64::MAX, losing precision for large ts. Also 18446744073709551614 parses through f64 (2^64) and is not representable exactly as an integer — the overflow test relies on rounding. Parse `ts` as integer text instead of f64 to be safe.; The report uses `first_ts`/`last_kline_ts` unwrap_or(0); that's fine because klines==0 is rejected earlier, but the `first_ts` Option is redundant given last_kline_ts is always set — minor.; No test asserts the exact success string for the built binary via `std::process::Command` (acceptance CLI path).; `blank_lines_skipped_but_counted` test name says 'counted' but blank lines do not increment line numbers relative to the file — actually they do because idx increments; the test does not assert line numbering after a blank line for an error case. Add a test that an error after a blank line reports the correct physical line number."
+    }
+  },
+  "revision_guidance": "Address the review issues and change nothing else: (1) give duplicates their own messages: kline ts equal to the previous kline ts returns 'duplicate kline ts', funding ts equal to the previous funding ts returns 'duplicate funding ts'; keep 'kline ts not increasing by 60000' only for a wrong gap. (2) add tests duplicate_kline_ts and duplicate_funding_ts that feed exactly the same kline/funding line twice and assert those messages. (3) make argument handling testable without touching fixture files: factor a pure fn run(args: &[String]) -> u8 that returns 2 for a wrong argument count and for a path that cannot be read, 1 for the first invalid line, 0 on success; add tests run(&[]) == 2, run with two paths == 2, and run with a nonexistent path 'does-not-exist.ndjson' == 2. The acceptance requires validation tests to use inline strings and touch no files, so do not create fixture files. Return the complete manifest.",
+  "token_spend": {
+    "input": 18646,
+    "output": 14176
+  },
+  "human_decision": null,
+  "agent_invocations": 3,
+  "agent_responses": 3,
+  "pr_url": null,
+  "merged_commit": null,
+  "abandoned_reason": "second revision emitted a file key beginning with a newline; Evengate wiped project/ before the write failed and the review issues stayed open. Materialized the last gate-clean manifest: the tool validates the real fixture (OK klines=1440 funding=3) and catches corruptions, but the task never reached a PR",
+  "last_tick": null,
+  "anomalies": []
+}

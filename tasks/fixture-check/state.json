@@ -1,0 +1,85 @@
+{
+  "phase": "abandoned",
+  "task_created": true,
+  "spec": {
+    "title": "Fixture Check",
+    "goal": "Build a Rust CLI `fixture-check` that validates one gridder 1-minute market-data fixture in NDJSON: kline and funding events. It prints a deterministic one-line report on success and the first error with its line number on failure.",
+    "acceptance": [
+      "`fixture-check <path>` exits 0 on a valid fixture and prints `OK klines=<n> funding=<n> first=<ts> last=<ts>`, where first and last are kline timestamps.",
+      "Exits 1 on the first invalid line and prints `line <n>: <reason>`; it never panics.",
+      "Exits 2 on a wrong argument count or an unreadable file.",
+      "Rejects: malformed JSON; a non-object line; missing `type`; unknown `type`; missing required field; wrong field type; non-finite number; kline `ts` not a non-negative integer; kline timestamps not strictly increasing by exactly 60000 ms; duplicate kline `ts`; `low <= 0`; `low > min(open, close)`; `high < max(open, close)`; `volume < 0`; funding `ts` not strictly increasing; duplicate funding `ts`; funding `rate` non-finite.",
+      "At least one kline is required; funding may be absent.",
+      "Unknown fields are ignored; nested objects and arrays are outside the input shape and may be rejected.",
+      "Validation is a pure function over `&str`; tests call it with inline strings and touch no files.",
+      "`cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` pass.",
+      "Manual acceptance after the PR: the built binary prints `OK` with 1440 klines and 3 funding events on `gridder/fixtures/btcusdt-2026-10-15.ndjson`."
+    ],
+    "constraints": [
+      "Rust only, no external crates.",
+      "Start from `templates/bin`; rename the crate `fixture-check`.",
+      "Read-only: never rewrite the fixture.",
+      "Deterministic output: no timestamps, paths, or hash-map iteration in the report.",
+      "The input is flat JSON: the downloader emits no nested values and no escaped strings. Numbers may be plain decimals or exponent notation."
+    ],
+    "non_goals": [
+      "Downloading, repairing, or generating fixtures.",
+      "Schema inference, other symbols, or other timeframes.",
+      "Validating OHLC against trades, volume, or funding economics.",
+      "A general-purpose JSON parser."
+    ],
+    "template": "bin",
+    "context": [],
+    "open_questions": []
+  },
+  "gates": [
+    "compiles",
+    "tests_pass",
+    "lints_clean",
+    "format_clean",
+    "review_agent"
+  ],
+  "artifacts": [
+    {
+      "path": "project",
+      "kind": "tree"
+    }
+  ],
+  "gate_results": {
+    "compiles": {
+      "result": "pass"
+    },
+    "tests_pass": {
+      "result": "pass"
+    },
+    "lints_clean": {
+      "result": "fail",
+      "reason": "cargo clippy: error: fields `open`, `high`, `low`, `close`, and `volume` are never read"
+    }
+  },
+  "gate_attempts": {
+    "compiles": 1,
+    "tests_pass": 1,
+    "lints_clean": 2
+  },
+  "revisions": 2,
+  "revision_failures": {
+    "compiles": {
+      "result": "fail",
+      "reason": "cargo check: error: unexpected closing delimiter: `}`"
+    }
+  },
+  "revision_guidance": "cargo check fails at src/main.rs:652: 'unexpected closing delimiter }' — the file ends with }} but only one } is needed to close mod tests. Return the complete manifest with the single extra closing brace removed and no other changes.",
+  "token_spend": {
+    "input": 9610,
+    "output": 20722
+  },
+  "human_decision": null,
+  "agent_invocations": 3,
+  "agent_responses": 3,
+  "pr_url": null,
+  "merged_commit": null,
+  "abandoned_reason": "cargo clippy failed on an unread dead-code field after both revisions; an earlier revision also emitted a file key starting with a newline",
+  "last_tick": null,
+  "anomalies": []
+}
